@@ -12,8 +12,6 @@ type LibraryItem = {
     image: string;
     playable: boolean;
     isDir: boolean;
-    account?: string;
-    location?: string;
     type?: string;
     mediaServerId?: string;
 };
@@ -23,7 +21,17 @@ type LibraryBreadcrumb = {
     name: string;
 };
 
+type PlaybackTarget = {
+    account: string;
+    location: string;
+    type: string;
+    name: string;
+};
+
+type FolderContents = 'tracks' | 'empty';
+
 type LibraryResponse = {
+    success?: boolean;
     data?: {
         bmx_sections?: Array<{
             items?: LibraryResponseItem[];
@@ -102,11 +110,11 @@ function parseMediaServers(payload: string): LibraryItem[] {
 }
 
 function parseLibraryItems(payload: string): LibraryItem[] {
-    let response: LibraryResponse;
-    try {
-        response = JSON.parse(payload) as LibraryResponse;
-    } catch {
-        return [];
+    const response = JSON.parse(payload) as LibraryResponse | null;
+    if (!response || response.success === false || !(
+        Array.isArray(response.data?.entries) || Array.isArray(response.data?.bmx_sections) || Array.isArray(response.items)
+    )) {
+        throw new Error('Unable to read library contents.');
     }
 
     const entries = response.data?.entries ?? [];
@@ -122,12 +130,10 @@ function parseLibraryItems(payload: string): LibraryItem[] {
             return [{
                 path: '/browse?account=' + encodeURIComponent(account) + '&location=' + encodeURIComponent(location) + '&type=' + encodeURIComponent(entry.type ?? ''),
                 name,
-                subtitle: entry.type ?? '',
+                subtitle: entry.isDir ? '' : entry.type ?? '',
                 image: '',
                 playable: entry.playable === true,
                 isDir: entry.isDir === true,
-                account,
-                location,
                 type: entry.type ?? ''
             }];
         });
@@ -156,6 +162,25 @@ function parseLibraryItems(payload: string): LibraryItem[] {
     });
 }
 
+function isPlayableTrack(item: LibraryItem) {
+    return !item.isDir && item.type === 'track' && item.playable;
+}
+
+function getFolderContents(items: LibraryItem[]): FolderContents | undefined {
+    if (items.some(isPlayableTrack)) return 'tracks';
+    if (items.length === 0) return 'empty';
+}
+
+function getPlaybackTarget(path: string, name: string): PlaybackTarget | undefined {
+    if (!path.startsWith('/browse?')) return;
+
+    const params = new URLSearchParams(path.slice('/browse?'.length));
+    const account = params.get('account');
+    const location = params.get('location');
+    const type = params.get('type');
+    if (account && location && type) return {account, location, type, name};
+}
+
 async function requestText(uri: string, options?: RequestInit) {
     const response = await fetch(uri, options);
     if (!response.ok) {
@@ -173,12 +198,18 @@ export default function LibraryScreen() {
     const deviceName = parameter(name) || ipAddress || 'Device';
     const [sourceBaseUri, setSourceBaseUri] = useState('');
     const deviceBaseUri = 'http://' + ipAddress + ':8090';
+    const libraryApiPath = '/api/control/devices/' + ipAddress + '/library';
     const [items, setItems] = useState<LibraryItem[]>([]);
+    const [folderContents, setFolderContents] = useState<Record<string, FolderContents | undefined>>({});
     const [breadcrumbs, setBreadcrumbs] = useState<LibraryBreadcrumb[]>([]);
     const [browsePath, setBrowsePath] = useState('');
+    const [configuredRootName, setConfiguredRootName] = useState('Library');
     const breadcrumbScrollRef = useRef<ScrollViewInstance>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const folderPlayback = !selectingRoot && items.some(isPlayableTrack)
+        ? getPlaybackTarget(browsePath, breadcrumbs.at(-1)?.name ?? configuredRootName)
+        : undefined;
 
     useEffect(() => {
         let mounted = true;
@@ -206,7 +237,14 @@ export default function LibraryScreen() {
 
                 if (ipAddress) {
                     let configuredRoot = '';
-                    try { configuredRoot = storedRoot ? (JSON.parse(storedRoot) as {path?: string}).path ?? '' : storedRoot?.trim() ?? ''; } catch { configuredRoot = storedRoot?.trim() ?? ''; }
+                    try {
+                        const root = storedRoot ? JSON.parse(storedRoot) as {path?: string; name?: string} : null;
+                        configuredRoot = root?.path ?? '';
+                        setConfiguredRootName(root?.name ?? 'Library');
+                    } catch {
+                        configuredRoot = storedRoot?.trim() ?? '';
+                        setConfiguredRootName('Library');
+                    }
                     const path = selectingRoot ? '' : savedState?.path ?? configuredRoot;
                     const savedBreadcrumbs = Array.isArray(savedState?.breadcrumbs) ? savedState.breadcrumbs : undefined;
                     await browse(path, savedBreadcrumbs?.at(-1)?.name ?? 'Library', savedBreadcrumbs, nextSource);
@@ -240,11 +278,15 @@ export default function LibraryScreen() {
         setLoading(true);
         setError(null);
         try {
-            const target = path ? sourceOverride + '/api/control/devices/' + ipAddress + '/library' + path : deviceBaseUri + '/listMediaServers';
+            const target = path ? sourceOverride + libraryApiPath + path : deviceBaseUri + '/listMediaServers';
             const result = await requestText(target);
+            const nextItems = path ? parseLibraryItems(result) : parseMediaServers(result);
+            if (path) {
+                setFolderContents((previous) => ({...previous, [target]: getFolderContents(nextItems)}));
+            }
             setBreadcrumbs(nextBreadcrumbs);
             setBrowsePath(path);
-            setItems(path ? parseLibraryItems(result) : parseMediaServers(result));
+            setItems(nextItems);
             if (ipAddress) {
                 void AsyncStorage.setItem(LIBRARY_STATE_KEY_PREFIX + ipAddress, JSON.stringify({path, breadcrumbs: nextBreadcrumbs}));
             }
@@ -263,23 +305,18 @@ export default function LibraryScreen() {
         router.back();
     }
 
-    async function playItem(item: LibraryItem) {
-        if (!sourceBaseUri || !item.account || !item.location || !item.type) {
+    async function playItem(target: PlaybackTarget) {
+        if (!sourceBaseUri) {
             return;
         }
 
         setLoading(true);
         setError(null);
         try {
-            await requestText(sourceBaseUri + '/api/control/devices/' + ipAddress + '/library/play', {
+            await requestText(sourceBaseUri + libraryApiPath + '/play', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    account: item.account,
-                    location: item.location,
-                    type: item.type,
-                    name: item.name
-                })
+                body: JSON.stringify(target)
             });
             router.back();
         } catch (requestError) {
@@ -327,50 +364,72 @@ export default function LibraryScreen() {
                 ) : null}
                 <ScrollView contentContainerStyle={styles.container}>
                     {error ? <Text style={styles.error}>{error}</Text> : null}
-                    {!loading && !error && items.length === 0 ? <Text style={styles.message}>No media servers found.</Text> : null}
-                    {items.map((item) => (
+                    {!loading && !error && items.length === 0 ? <Text style={styles.message}>{browsePath ? 'Empty folder' : 'No media servers found.'}</Text> : null}
+                    {folderPlayback ? (
                         <Pressable
-                            accessibilityLabel={'Browse ' + item.name}
-                            accessibilityHint={selectingRoot && item.isDir ? 'Long press to set this folder as the Library root.' : undefined}
-                            disabled={loading || !item.isDir}
-                            key={item.path}
-                            onLongPress={() => selectingRoot && item.isDir ? void selectItemAsRoot(item) : undefined}
-                            onPress={() => item.isDir ? void browse(item.path, item.name) : undefined}
-                            style={StyleSheet.flatten([styles.item, !item.isDir && styles.itemDisabled])}
+                            accessibilityLabel={'Play folder ' + folderPlayback.name}
+                            accessibilityRole="button"
+                            disabled={loading}
+                            onPress={() => void playItem(folderPlayback)}
+                            style={styles.playFolderButton}
                         >
-                            {item.image ? <Image accessibilityIgnoresInvertColors source={{uri: item.image}} style={styles.itemImage}/> : null}
-                            <View style={styles.itemCopy}>
-                                <Text style={styles.itemName}>{item.name}</Text>
-                                {item.subtitle ? <Text style={styles.itemSubtitle}>{item.subtitle}</Text> : null}
-                            </View>
-                            {selectingRoot && item.isDir ? (
-                                <Pressable
-                                    accessibilityLabel={'Select ' + item.name + ' as Library root'}
-                                    disabled={loading}
-                                    onPress={(event) => {
-                                        event?.stopPropagation();
-                                        void selectItemAsRoot(item);
-                                    }}
-                                    style={styles.selectRootButton}
-                                >
-                                    <Text style={styles.selectRootButtonText}>Select</Text>
-                                </Pressable>
-                            ) : null}
-                            {item.playable && !selectingRoot ? (
-                                <Pressable
-                                    accessibilityLabel={'Play ' + item.name}
-                                    disabled={loading}
-                                    onPress={(event) => {
-                                        event?.stopPropagation();
-                                        void playItem(item);
-                                    }}
-                                    style={styles.playButton}
-                                >
-                                    <Text style={styles.playButtonText}>▶</Text>
-                                </Pressable>
-                            ) : null}
+                            <Text style={styles.playFolderButtonText}>▶ Play folder</Text>
                         </Pressable>
-                    ))}
+                    ) : null}
+                    {items.map((item) => {
+                        const contents = item.isDir ? folderContents[sourceBaseUri + libraryApiPath + item.path] : undefined;
+                        const classification = contents === 'empty' ? 'Empty folder' : '';
+                        const subtitle = classification || item.subtitle;
+                        const playback = !selectingRoot && (isPlayableTrack(item) || contents === 'tracks')
+                            ? getPlaybackTarget(item.path, item.name)
+                            : undefined;
+
+                        return (
+                            <View key={item.path} style={[styles.item, !item.isDir && styles.itemDisabled]}>
+                                <Pressable
+                                    accessibilityLabel={'Browse ' + item.name + (classification ? ', ' + classification : '')}
+                                    accessibilityHint={selectingRoot && item.isDir ? 'Long press to set this folder as the Library root.' : undefined}
+                                    disabled={loading || !item.isDir}
+                                    onLongPress={() => selectingRoot && item.isDir ? void selectItemAsRoot(item) : undefined}
+                                    onPress={() => item.isDir ? void browse(item.path, item.name) : undefined}
+                                    style={styles.itemBrowse}
+                                >
+                                    {item.image ? <Image accessibilityIgnoresInvertColors source={{uri: item.image}} style={styles.itemImage}/> : null}
+                                    {item.isDir ? (
+                                        <View accessible={false} importantForAccessibility="no-hide-descendants" style={styles.folderIcon}>
+                                            <View style={styles.folderTab}/>
+                                            {contents === 'tracks' ? <Text style={styles.folderNote}>♪</Text> : null}
+                                        </View>
+                                    ) : null}
+                                    <View style={styles.itemCopy}>
+                                        <Text style={styles.itemName}>{item.name}</Text>
+                                        {subtitle ? <Text style={styles.itemSubtitle}>{subtitle}</Text> : null}
+                                    </View>
+                                </Pressable>
+                                {selectingRoot && item.isDir ? (
+                                    <Pressable
+                                        accessibilityLabel={'Select ' + item.name + ' as Library root'}
+                                        disabled={loading}
+                                        onPress={() => void selectItemAsRoot(item)}
+                                        style={styles.selectRootButton}
+                                    >
+                                        <Text style={styles.selectRootButtonText}>Select</Text>
+                                    </Pressable>
+                                ) : null}
+                                {playback ? (
+                                    <Pressable
+                                        accessibilityLabel={'Play ' + item.name}
+                                        accessibilityRole="button"
+                                        disabled={loading}
+                                        onPress={() => void playItem(playback)}
+                                        style={styles.playButton}
+                                    >
+                                        <Text style={styles.playButtonText}>▶</Text>
+                                    </Pressable>
+                                ) : null}
+                            </View>
+                        );
+                    })}
                 </ScrollView>
                 {loading ? (
                     <View pointerEvents="auto" style={styles.loadingOverlay}>
@@ -402,14 +461,20 @@ const styles = StyleSheet.create({
     breadcrumbs: {alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 40},
     breadcrumb: {paddingHorizontal: 4, paddingVertical: 6},
     breadcrumbText: {color: '#f87171', fontSize: 16, fontWeight: '600'},
-    item: {alignItems: 'center', backgroundColor: '#1f2937', borderRadius: 12, flexDirection: 'row', gap: 14, minHeight: 72, padding: 12},
+    item: {alignItems: 'center', backgroundColor: '#1f2937', borderRadius: 12, flexDirection: 'row', gap: 14, minHeight: 72, paddingHorizontal: 12},
+    itemBrowse: {alignItems: 'center', alignSelf: 'stretch', flex: 1, flexDirection: 'row', gap: 14, paddingVertical: 12},
     itemDisabled: {opacity: 0.82},
     itemImage: {backgroundColor: '#111827', borderRadius: 8, height: 48, width: 48},
+    folderIcon: {alignItems: 'center', backgroundColor: '#9ca3af', borderRadius: 3, height: 18, justifyContent: 'center', width: 26},
+    folderTab: {backgroundColor: '#9ca3af', borderTopLeftRadius: 2, borderTopRightRadius: 2, height: 4, left: 0, position: 'absolute', top: -3, width: 11},
+    folderNote: {color: '#111827', fontSize: 15, fontWeight: '700', includeFontPadding: false},
     itemCopy: {flex: 1, gap: 4},
     itemName: {color: '#ffffff', fontSize: 17, fontWeight: '600'},
     itemSubtitle: {color: '#9ca3af', fontSize: 14},
     selectRootButton: {alignItems: 'center', backgroundColor: '#f87171', borderRadius: 10, justifyContent: 'center', minHeight: 44, paddingHorizontal: 12},
     selectRootButtonText: {color: '#111111', fontSize: 15, fontWeight: '600'},
+    playFolderButton: {alignSelf: 'flex-start', backgroundColor: '#ffffff', borderRadius: 10, justifyContent: 'center', minHeight: 44, paddingHorizontal: 12},
+    playFolderButtonText: {color: '#111111', fontSize: 15, fontWeight: '600'},
     playButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, height: 44, justifyContent: 'center', width: 44},
     playButtonText: {color: '#111111', fontSize: 20, fontWeight: '700', lineHeight: 24, marginLeft: 2, textAlign: 'center'},
     message: {color: '#d1d5db', fontSize: 16},
