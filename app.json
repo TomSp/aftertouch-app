@@ -3,7 +3,7 @@
     "name": "Aftertouch",
     "slug": "aftertouch-app",
     "scheme": "aftertouch",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
