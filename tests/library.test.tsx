@@ -51,9 +51,9 @@ describe('LibraryScreen', () => {
         await fireEvent.press(screen.getByLabelText('Browse TomsArcher'));
 
         expect(await screen.findByText('Browse Folders')).toBeTruthy();
-        expect(screen.getByLabelText('Play Browse Folders')).toBeTruthy();
+        expect(screen.queryByLabelText('Play Browse Folders')).toBeNull();
         expect(screen.getByText('Music')).toBeTruthy();
-        expect(screen.getByLabelText('Play Music')).toBeTruthy();
+        expect(screen.queryByLabelText('Play Music')).toBeNull();
         expect(screen.getByText('Pictures')).toBeTruthy();
         expect(screen.getByText('Video')).toBeTruthy();
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0', undefined));
@@ -61,7 +61,7 @@ describe('LibraryScreen', () => {
         await fireEvent.press(screen.getByLabelText('Browse Music'));
 
         expect(await screen.findByText('Album')).toBeTruthy();
-        expect(screen.getByLabelText('Play Album')).toBeTruthy();
+        expect(screen.queryByLabelText('Play Album')).toBeNull();
         expect(screen.getByText('All Music')).toBeTruthy();
         expect(screen.getByLabelText('Play All Music')).toBeTruthy();
         expect(screen.getByLabelText('Browse All Music')).toBeDisabled();
@@ -79,6 +79,48 @@ describe('LibraryScreen', () => {
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0&location=1&type=dir', undefined));
     });
 
+    it('allows playback from a folder row after finding playable tracks inside', async () => {
+        const screen = await renderLibrary();
+
+        await fireEvent.press(await screen.findByLabelText('Browse TomsArcher'));
+        await fireEvent.press(await screen.findByLabelText('Browse Music'));
+        await fireEvent.press(await screen.findByLabelText('Back to Music'));
+
+        expect(await screen.findByLabelText('Browse Music')).toBeTruthy();
+        expect(screen.queryByText('Contains tracks')).toBeNull();
+        expect(screen.getByText('♪', {includeHiddenElements: true})).toBeTruthy();
+        expect(screen.getByLabelText('Play Music')).toBeTruthy();
+
+        await fireEvent.press(screen.getByLabelText('Browse Browse Folders'));
+        await fireEvent.press(await screen.findByLabelText('Back to Browse Folders'));
+
+        expect(await screen.findByLabelText('Browse Browse Folders')).toBeTruthy();
+        expect(screen.queryByText('Subfolders only')).toBeNull();
+        expect(screen.queryByLabelText('Play Browse Folders')).toBeNull();
+
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            text: async () => JSON.stringify({success: true, data: {entries: []}})
+        });
+        await fireEvent.press(screen.getByLabelText('Browse Pictures'));
+        expect(await screen.findByText('Empty folder')).toBeTruthy();
+        await fireEvent.press(screen.getByLabelText('Back to Pictures'));
+
+        expect(await screen.findByLabelText('Browse Pictures, Empty folder')).toBeTruthy();
+        expect(screen.queryByLabelText('Play Pictures')).toBeNull();
+
+        (global.fetch as jest.Mock).mockClear();
+        await fireEvent.press(screen.getByLabelText('Play Music'));
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/play', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({account: '4d696e69-444c-164e-9d41-50c7bfbaf54a/0', location: '1', type: 'dir', name: 'Music'})
+        });
+        expect(mockBack).toHaveBeenCalled();
+    });
+
     it('restores the last browse location when reopened', async () => {
         (AsyncStorage.getItem as jest.Mock).mockImplementation((key: string) => Promise.resolve(
             key.startsWith('aftertouch.library.state.') ? savedMusicState : 'http://azsound.home.spengler.berlin:8000'
@@ -89,6 +131,14 @@ describe('LibraryScreen', () => {
         expect(await screen.findByText('Album')).toBeTruthy();
         expect(screen.getByLabelText('Back to Music')).toBeTruthy();
         expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0&location=1&type=dir', undefined);
+
+        await fireEvent.press(screen.getByLabelText('Play folder Music'));
+
+        expect(global.fetch).toHaveBeenLastCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/play', expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({account: '4d696e69-444c-164e-9d41-50c7bfbaf54a/0', location: '1', type: 'dir', name: 'Music'})
+        }));
+        expect(mockBack).toHaveBeenCalled();
     });
 
     it('returns to the device screen from the header title', async () => {
