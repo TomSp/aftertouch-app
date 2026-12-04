@@ -117,7 +117,7 @@ npm run release:github -- minor
 - The `minimatch@^10` override uses patched 11.x releases for Expo fingerprinting and test coverage ([security advisory](https://github.com/advisories/GHSA-g3hv-75wg-m249)). Jest's vulnerable `deepmerge` dependency is replaced by the local `tools/jest-deepmerge` adapter backed by `@fastify/deepmerge`. It supports Jest's pair and `.all` merge calls, preserves array concatenation and cloning, and rejects custom merge options. Regression tests cover configuration merging and prototype poisoning. Remove this override when Jest ships an upstream fix. The `.npmrc` setting packs the adapter so `scripts/build.sh` can relocate `node_modules` safely.
 - The native Android project is generated on demand and is not committed to the repo.
 - Update `app.json` if you need to change the Android package name.
-- Release builds require Android signing to be configured in the generated native project.
+- Set `AFTERTOUCH_RELEASE_KEYSTORE` and `AFTERTOUCH_RELEASE_STORE_PASSWORD` to sign release builds with your upload key. See [Google Play signing](docs/google-play.md#create-the-google-play-upload-key-and-certificate).
 - The generated project writes `android/local.properties` with the configured SDK mirror path.
 - If Gradle fails compiling native modules after an Expo or React Native update, run `npx expo install react-native-safe-area-context react-native-screens` and rebuild.
 - The emulator helper uses the repo-local AVD in `.android/avd/aftertouch_api36.avd`; the app runner requires any connected Android device and uses the Android SDK mirror in `sdk/android-sdk`.

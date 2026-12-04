@@ -8,6 +8,20 @@ OUTPUT_DIR="$BUILD_DIR/artifacts"
 MODE="${1:-apk}"
 SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$ROOT_DIR/sdk/android-sdk}}"
 
+case "$MODE" in
+  apk|aab) ;;
+  *)
+    echo "Usage: $0 [apk|aab]" >&2
+    exit 1
+    ;;
+esac
+
+  AFTERTOUCH_RELEASE_KEYSTORE="$HOME/.ssh/aftertouch-release.keystore"
+  AFTERTOUCH_RELEASE_KEY_ALIAS="aftertouch"
+  AFTERTOUCH_RELEASE_STORE_PASSWORD=$(secret-tool lookup keypassXC ~/kee/TomsKee.kdbx |  keepassxc-cli show -s ~/kee/TomsKee.kdbx 'Aftertouch Keystore' -a 'AFTERTOUCH_STORE_PASSWORD' 2>/dev/null)
+  AFTERTOUCH_RELEASE_KEY_PASSWORD=$(secret-tool lookup keypassXC ~/kee/TomsKee.kdbx |  keepassxc-cli show -s ~/kee/TomsKee.kdbx 'Aftertouch Keystore' -a 'AFTERTOUCH_STORE_PASSWORD' 2>/dev/null)
+  #AFTERTOUCH_RELEASE_KEY_PASSWORD=$(secret-tool lookup keypassXC ~/kee/TomsKee.kdbx |  keepassxc-cli show -s ~/kee/TomsKee.kdbx 'Aftertouch Keystore' -a 'AFTERTOUCH_KEY_PASSWORD' 2>/dev/null)
+
 configure_java() {
   if [ -z "${JAVA_HOME:-}" ]; then
     JAVAC=$(command -v javac || true)
@@ -37,7 +51,29 @@ configure_java() {
 
 configure_java
 
-"$ROOT_DIR/scripts/build.sh"
+(
+  unset AFTERTOUCH_RELEASE_STORE_PASSWORD AFTERTOUCH_RELEASE_KEY_PASSWORD
+  "$ROOT_DIR/scripts/build.sh"
+)
+
+if [ -n "${AFTERTOUCH_RELEASE_KEYSTORE:-}" ]; then
+  export AFTERTOUCH_RELEASE_KEYSTORE
+  # Apply signing after Expo regenerates the native project. Gradle reads the secrets from its environment.
+  cat >> "$ANDROID_DIR/app/build.gradle" <<'GRADLE'
+
+android {
+    signingConfigs {
+        release {
+            storeFile = file(System.getenv('AFTERTOUCH_RELEASE_KEYSTORE'))
+            storePassword = System.getenv('AFTERTOUCH_RELEASE_STORE_PASSWORD')
+            keyAlias = System.getenv('AFTERTOUCH_RELEASE_KEY_ALIAS')
+            keyPassword = System.getenv('AFTERTOUCH_RELEASE_KEY_PASSWORD')
+        }
+    }
+    buildTypes.release.signingConfig = signingConfigs.release
+}
+GRADLE
+fi
 
 preflight() {
   if [ ! -d "$SDK_DIR" ]; then
@@ -69,6 +105,10 @@ preflight
 
 export ANDROID_HOME="$SDK_DIR"
 export ANDROID_SDK_ROOT="$SDK_DIR"
+export AFTERTOUCH_RELEASE_KEYSTORE
+export AFTERTOUCH_RELEASE_KEY_ALIAS
+export AFTERTOUCH_RELEASE_STORE_PASSWORD
+export AFTERTOUCH_RELEASE_KEY_PASSWORD
 
 mkdir -p "$OUTPUT_DIR"
 cd "$ANDROID_DIR"
@@ -83,10 +123,6 @@ case "$MODE" in
     ./gradlew bundleRelease
     ARTIFACT="app/build/outputs/bundle/release/app-release.aab"
     OUTPUT_FILE="$OUTPUT_DIR/aftertouch-release.aab"
-    ;;
-  *)
-    echo "Usage: $0 [apk|aab]" >&2
-    exit 1
     ;;
 esac
 
