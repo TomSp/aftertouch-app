@@ -49,8 +49,10 @@ The app uses Expo SDK 58 and React Native 0.88. Use Node.js 24.15 or newer on th
 Generate the native Android project into `build/android`:
 
 ```bash
-./scripts/build.sh
+./scripts/build.sh production
 ```
+
+Pass `test` to generate the separate Aftertouch Test app. With npm, use `npm run build:native -- production` or `npm run build:native -- test`.
 
 Build a release APK from the generated native project:
 

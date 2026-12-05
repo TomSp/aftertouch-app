@@ -53,7 +53,7 @@ configure_java
 
 (
   unset AFTERTOUCH_RELEASE_STORE_PASSWORD AFTERTOUCH_RELEASE_KEY_PASSWORD
-  "$ROOT_DIR/scripts/build.sh"
+  "$ROOT_DIR/scripts/build.sh" production
 )
 
 if [ -n "${AFTERTOUCH_RELEASE_KEYSTORE:-}" ]; then

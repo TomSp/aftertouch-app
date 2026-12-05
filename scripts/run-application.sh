@@ -55,7 +55,7 @@ rebuild_android_if_needed() {
 
   if [ "$CURRENT_SIGNATURE" != "$STORED_SIGNATURE" ]; then
     log "Native inputs changed; regenerating the Android project..."
-    "$ROOT_DIR/scripts/build.sh"
+    "$ROOT_DIR/scripts/build.sh" test
     mkdir -p "$(dirname "$STAMP_FILE")"
     POST_BUILD_SIGNATURE=$(native_signature)
     printf '%s\n' "$POST_BUILD_SIGNATURE" > "$STAMP_FILE"
