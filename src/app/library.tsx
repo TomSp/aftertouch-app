@@ -28,7 +28,7 @@ type PlaybackTarget = {
     name: string;
 };
 
-type FolderContents = 'tracks' | 'empty';
+type FolderContents = 'tracks' | 'empty' | 'other';
 
 type LibraryResponse = {
     success?: boolean;
@@ -66,6 +66,7 @@ type LibraryResponseItem = {
 
 const SOURCE_STORAGE_KEY = 'aftertouch.source';
 const LIBRARY_ROOT_STORAGE_KEY = 'aftertouch.library.root';
+const FOLDER_CONTENTS_KEY_PREFIX = 'aftertouch.library.contents.';
 
 function parameter(value: string | string[] | undefined) {
     return Array.isArray(value) ? value[0] ?? '' : value ?? '';
@@ -166,9 +167,24 @@ function isPlayableTrack(item: LibraryItem) {
     return !item.isDir && item.type === 'track' && item.playable;
 }
 
-function getFolderContents(items: LibraryItem[]): FolderContents | undefined {
+function getFolderContents(items: LibraryItem[]): FolderContents {
     if (items.some(isPlayableTrack)) return 'tracks';
-    if (items.length === 0) return 'empty';
+    return items.length === 0 ? 'empty' : 'other';
+}
+
+async function restoreFolderContents(libraryUrl: string): Promise<Record<string, FolderContents | undefined>> {
+    try {
+        const stored = await AsyncStorage.getItem(FOLDER_CONTENTS_KEY_PREFIX + libraryUrl);
+        const cached: unknown = stored ? JSON.parse(stored) : null;
+        if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
+            return Object.fromEntries(Object.entries(cached)
+                .filter(([, contents]) => contents === 'tracks' || contents === 'empty' || contents === 'other')
+                .map(([path, contents]) => [libraryUrl + path, contents]));
+        }
+    } catch {
+        // Browsing can continue without cached classifications.
+    }
+    return {};
 }
 
 function getPlaybackTarget(path: string, name: string): PlaybackTarget | undefined {
@@ -207,7 +223,7 @@ export default function LibraryScreen() {
     const breadcrumbScrollRef = useRef<ScrollViewInstance>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const folderPlayback = !selectingRoot && items.some(isPlayableTrack)
+    const folderPlayback = !selectingRoot && folderContents[sourceBaseUri + libraryApiPath + browsePath] === 'tracks'
         ? getPlaybackTarget(browsePath, breadcrumbs.at(-1)?.name ?? configuredRootName)
         : undefined;
 
@@ -247,6 +263,13 @@ export default function LibraryScreen() {
                     }
                     const path = selectingRoot ? '' : savedState?.path ?? configuredRoot;
                     const savedBreadcrumbs = Array.isArray(savedState?.breadcrumbs) ? savedState.breadcrumbs : undefined;
+                    const cached = nextSource
+                        ? await restoreFolderContents(nextSource + libraryApiPath)
+                        : {};
+                    if (!mounted) return;
+                    setFolderContents(cached);
+                    setBrowsePath(path);
+                    setBreadcrumbs(savedBreadcrumbs ?? []);
                     await browse(path, savedBreadcrumbs?.at(-1)?.name ?? 'Library', savedBreadcrumbs, nextSource);
                 }
             } catch {
@@ -282,7 +305,10 @@ export default function LibraryScreen() {
             const result = await requestText(target);
             const nextItems = path ? parseLibraryItems(result) : parseMediaServers(result);
             if (path) {
-                setFolderContents((previous) => ({...previous, [target]: getFolderContents(nextItems)}));
+                const contents = getFolderContents(nextItems);
+                setFolderContents((previous) => ({...previous, [target]: contents}));
+                const cacheKey = FOLDER_CONTENTS_KEY_PREFIX + sourceOverride + libraryApiPath;
+                void AsyncStorage.mergeItem(cacheKey, JSON.stringify({[path]: contents})).catch(() => undefined);
             }
             setBreadcrumbs(nextBreadcrumbs);
             setBrowsePath(path);

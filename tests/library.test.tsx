@@ -13,6 +13,7 @@ const savedMusicState = JSON.stringify({path: '/browse?account=4d696e69-444c-164
 jest.mock('@react-native-async-storage/async-storage', () => ({
     getItem: jest.fn().mockResolvedValue('http://azsound.home.spengler.berlin:8000'),
     setItem: jest.fn().mockResolvedValue(undefined),
+    mergeItem: jest.fn().mockResolvedValue(undefined),
     removeItem: jest.fn().mockResolvedValue(undefined)
 }));
 
@@ -139,6 +140,38 @@ describe('LibraryScreen', () => {
             body: JSON.stringify({account: '4d696e69-444c-164e-9d41-50c7bfbaf54a/0', location: '1', type: 'dir', name: 'Music'})
         }));
         expect(mockBack).toHaveBeenCalled();
+    });
+
+    it('restores cached folder playback before browsing finishes and updates it with fresh contents', async () => {
+        const source = 'http://azsound.home.spengler.berlin:8000';
+        const cacheKey = 'aftertouch.library.contents.' + source + '/api/control/devices/192.168.1.187/library';
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        let cachedContents: string | null = null;
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === cacheKey) return cachedContents;
+            if (key === 'aftertouch.library.state.192.168.1.187') return savedMusicState;
+            return key === 'aftertouch.source' ? source : null;
+        });
+        jest.mocked(AsyncStorage.mergeItem).mockImplementationOnce(async (_key, value) => {
+            cachedContents = value;
+        });
+
+        const firstVisit = await renderLibrary();
+        expect(await firstVisit.findByLabelText('Play folder Music')).toBeEnabled();
+        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(cacheKey, JSON.stringify({[path]: 'tracks'}));
+        await firstVisit.unmount();
+
+        let finishRefresh!: (response: {ok: boolean; text: () => Promise<string>}) => void;
+        const refresh = new Promise((resolve: typeof finishRefresh) => { finishRefresh = resolve; });
+        jest.mocked(global.fetch).mockImplementationOnce(() => refresh as Promise<Response>);
+
+        const reopened = await renderLibrary();
+        expect(await reopened.findByLabelText('Play folder Music')).toBeDisabled();
+
+        finishRefresh({ok: true, text: async () => JSON.stringify({success: true, data: {entries: []}})});
+        expect(await reopened.findByText('Empty folder')).toBeTruthy();
+        expect(reopened.queryByLabelText('Play folder Music')).toBeNull();
+        expect(AsyncStorage.mergeItem).toHaveBeenLastCalledWith(cacheKey, JSON.stringify({[path]: 'empty'}));
     });
 
     it('returns to the device screen from the header title', async () => {
