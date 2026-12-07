@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {fireEvent, render, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, render, waitFor} from '@testing-library/react-native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import LibraryScreen from '../src/app/library';
 
@@ -35,10 +35,13 @@ describe('LibraryScreen', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         (AsyncStorage.getItem as jest.Mock).mockImplementation((key: string) => Promise.resolve(key.startsWith('aftertouch.library.state.') || key === 'aftertouch.library.root' ? null : 'http://azsound.home.spengler.berlin:8000'));
-        global.fetch = jest.fn().mockImplementation((uri: string) => Promise.resolve({
-            ok: true,
-            text: async () => uri.includes('location=1&type=dir') ? musicBrowseResponse : uri.includes('/api/control/devices/192.168.1.187/library/browse') ? rootBrowseResponse : mediaServersResponse
-        }));
+        global.fetch = jest.fn().mockImplementation(async (uri: string, options?: RequestInit) => {
+            if (options?.signal) throw new Error('No background response configured');
+            return {
+                ok: true,
+                text: async () => uri.includes('location=1&type=dir') ? musicBrowseResponse : uri.includes('/api/control/devices/192.168.1.187/library/browse') ? rootBrowseResponse : mediaServersResponse
+            };
+        });
     });
 
     it('loads media servers from the selected device and browses the selected server through the configured source', async () => {
@@ -85,7 +88,7 @@ describe('LibraryScreen', () => {
 
         await fireEvent.press(await screen.findByLabelText('Browse TomsArcher'));
         await fireEvent.press(await screen.findByLabelText('Browse Music'));
-        await fireEvent.press(await screen.findByLabelText('Back to Music'));
+        await fireEvent.press(await screen.findByRole('button', {name: 'Back'}));
 
         expect(await screen.findByLabelText('Browse Music')).toBeTruthy();
         expect(screen.queryByText('Contains tracks')).toBeNull();
@@ -93,7 +96,7 @@ describe('LibraryScreen', () => {
         expect(screen.getByLabelText('Play Music')).toBeTruthy();
 
         await fireEvent.press(screen.getByLabelText('Browse Browse Folders'));
-        await fireEvent.press(await screen.findByLabelText('Back to Browse Folders'));
+        await fireEvent.press(await screen.findByRole('button', {name: 'Back'}));
 
         expect(await screen.findByLabelText('Browse Browse Folders')).toBeTruthy();
         expect(screen.queryByText('Subfolders only')).toBeNull();
@@ -105,7 +108,7 @@ describe('LibraryScreen', () => {
         });
         await fireEvent.press(screen.getByLabelText('Browse Pictures'));
         expect(await screen.findByText('Empty folder')).toBeTruthy();
-        await fireEvent.press(screen.getByLabelText('Back to Pictures'));
+        await fireEvent.press(screen.getByRole('button', {name: 'Back'}));
 
         expect(await screen.findByLabelText('Browse Pictures, Empty folder')).toBeTruthy();
         expect(screen.queryByLabelText('Play Pictures')).toBeNull();
@@ -113,7 +116,7 @@ describe('LibraryScreen', () => {
         (global.fetch as jest.Mock).mockClear();
         await fireEvent.press(screen.getByLabelText('Play Music'));
 
-        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(jest.mocked(global.fetch).mock.calls.filter(([, options]) => !options?.signal)).toHaveLength(1);
         expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/play', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -130,12 +133,12 @@ describe('LibraryScreen', () => {
         const screen = await renderLibrary();
 
         expect(await screen.findByText('Album')).toBeTruthy();
-        expect(screen.getByLabelText('Back to Music')).toBeTruthy();
+        expect(screen.getByRole('button', {name: 'Back'})).toBeTruthy();
         expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0&location=1&type=dir', undefined);
 
         await fireEvent.press(screen.getByLabelText('Play folder Music'));
 
-        expect(global.fetch).toHaveBeenLastCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/play', expect.objectContaining({
+        expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/play', expect.objectContaining({
             method: 'POST',
             body: JSON.stringify({account: '4d696e69-444c-164e-9d41-50c7bfbaf54a/0', location: '1', type: 'dir', name: 'Music'})
         }));
@@ -158,7 +161,7 @@ describe('LibraryScreen', () => {
 
         const firstVisit = await renderLibrary();
         expect(await firstVisit.findByLabelText('Play folder Music')).toBeEnabled();
-        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(cacheKey, JSON.stringify({[path]: 'tracks'}));
+        expect(JSON.parse(cachedContents!)).toEqual({[path]: {contents: 'tracks', checkedAt: expect.any(Number)}});
         await firstVisit.unmount();
 
         let finishRefresh!: (response: {ok: boolean; text: () => Promise<string>}) => void;
@@ -171,13 +174,110 @@ describe('LibraryScreen', () => {
         finishRefresh({ok: true, text: async () => JSON.stringify({success: true, data: {entries: []}})});
         expect(await reopened.findByText('Empty folder')).toBeTruthy();
         expect(reopened.queryByLabelText('Play folder Music')).toBeNull();
-        expect(AsyncStorage.mergeItem).toHaveBeenLastCalledWith(cacheKey, JSON.stringify({[path]: 'empty'}));
+        const [storedKey, storedValue] = jest.mocked(AsyncStorage.mergeItem).mock.lastCall!;
+        expect(storedKey).toBe(cacheKey);
+        expect(JSON.parse(storedValue)).toEqual({[path]: {contents: 'empty', checkedAt: expect.any(Number)}});
     });
 
-    it('returns to the device screen from the header title', async () => {
+    it('checks listed folders in pairs and saves playable results without navigating into them', async () => {
+        const foregroundFetch = jest.mocked(global.fetch).getMockImplementation()!;
+        const probes: Array<{url: string; finish: (payload: string) => void}> = [];
+        jest.mocked(global.fetch).mockImplementation((url, options) => {
+            if (!options?.signal) return foregroundFetch(url, options);
+            return new Promise((resolve) => {
+                probes.push({url: String(url), finish: (payload) => resolve({ok: true, text: async () => payload} as Response)});
+            });
+        });
+
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByLabelText('Browse TomsArcher'));
+        expect(await screen.findByLabelText('Browse Music')).toBeEnabled();
+        expect(screen.queryByLabelText('Play Music')).toBeNull();
+        expect(probes).toHaveLength(2);
+        const music = probes.find(({url}) => url.includes('location=1&type=dir'))!;
+
+        await act(() => music.finish(musicBrowseResponse));
+
+        expect(screen.getByLabelText('Play Music')).toBeEnabled();
+        expect(screen.queryByText('Album')).toBeNull();
+        expect(probes).toHaveLength(3);
+        expect(probes.some(({url}) => url.includes('location=1%24'))).toBe(false);
+        const [, storedValue] = jest.mocked(AsyncStorage.mergeItem).mock.lastCall!;
+        expect(JSON.parse(storedValue)).toEqual({
+            ['/browse' + new URL(music.url).search]: {contents: 'tracks', checkedAt: expect.any(Number)}
+        });
+    });
+
+    it('reuses fresh classifications and preserves cached playback when a refresh fails', async () => {
+        const {path: musicPath, breadcrumbs} = JSON.parse(savedMusicState) as {path: string; breadcrumbs: Array<{path: string}>};
+        const picturesPath = musicPath.replace('location=1', 'location=3');
+        const videoPath = musicPath.replace('location=1', 'location=2');
+        const now = Date.now();
+        const hourMs = 60 * 60 * 1000;
+        const originalGetItem = jest.mocked(AsyncStorage.getItem).getMockImplementation()!;
+        jest.mocked(AsyncStorage.getItem).mockImplementation((key) => {
+            if (key.startsWith('aftertouch.library.state.')) {
+                return Promise.resolve(JSON.stringify({path: breadcrumbs[1].path, breadcrumbs: breadcrumbs.slice(0, 1)}));
+            }
+            if (key.startsWith('aftertouch.library.contents.')) {
+                return Promise.resolve(JSON.stringify({
+                    [musicPath]: 'tracks',
+                    [picturesPath]: {contents: 'empty', checkedAt: now - 23 * hourMs},
+                    [videoPath]: {contents: 'other', checkedAt: now - 24 * hourMs}
+                }));
+            }
+            return originalGetItem(key);
+        });
+
+        const screen = await renderLibrary();
+        expect(await screen.findByLabelText('Play Music')).toBeEnabled();
+        expect(screen.getByLabelText('Browse Pictures, Empty folder')).toBeEnabled();
+        const probesFor = (path: string) => jest.mocked(global.fetch).mock.calls.some(([url, options]) =>
+            options?.signal && String(url).endsWith(path));
+        expect(probesFor(musicPath)).toBe(true);
+        await waitFor(() => expect(probesFor(videoPath)).toBe(true));
+        expect(probesFor(picturesPath)).toBe(false);
+        expect(screen.getByLabelText('Play Music')).toBeEnabled();
+        expect(screen.queryByText('No background response configured')).toBeNull();
+    });
+
+    it('filters the current folder by search and clears the filter when navigating', async () => {
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByLabelText('Browse TomsArcher'));
+        await screen.findByLabelText('Browse Music');
+
+        const searchField = screen.getByLabelText('Library search');
+        const searchButton = screen.getByRole('button', {name: 'Search Library'});
+        expect(searchButton).toBeDisabled();
+        await fireEvent.changeText(searchField, '  MUSIC  ');
+        await fireEvent.press(searchButton);
+        expect(screen.getByLabelText('Browse Music')).toBeEnabled();
+        expect(screen.queryByLabelText('Browse Pictures')).toBeNull();
+        expect(screen.getByRole('button', {name: 'Back'})).toBeEnabled();
+
+        await fireEvent.changeText(searchField, 'No such folder');
+        await fireEvent(searchField, 'submitEditing');
+        expect(screen.getByText('No matching entries.')).toBeTruthy();
+        await fireEvent.changeText(searchField, '');
+        expect(screen.getByLabelText('Browse Pictures')).toBeEnabled();
+
+        await fireEvent.changeText(searchField, 'Music');
+        await fireEvent.press(searchButton);
+        await fireEvent.press(screen.getByLabelText('Browse Music'));
+        expect(await screen.findByText('Album')).toBeTruthy();
+        expect(screen.getByLabelText('Library search')).toHaveProp('value', '');
+    });
+
+    it('shows Back only below the media server list and returns to the device from the header', async () => {
         const screen = await renderLibrary();
 
-        await screen.findByText('TomsArcher');
+        const server = await screen.findByLabelText('Browse TomsArcher');
+        expect(screen.queryByRole('button', {name: 'Back'})).toBeNull();
+        await fireEvent.press(server);
+        await screen.findByLabelText('Browse Music');
+        await fireEvent.press(screen.getByRole('button', {name: 'Back'}));
+        await screen.findByLabelText('Browse TomsArcher');
+        expect(screen.queryByRole('button', {name: 'Back'})).toBeNull();
         await fireEvent.press(screen.getByLabelText('Back to EZ SoundTouch'));
 
         expect(mockBack).toHaveBeenCalled();

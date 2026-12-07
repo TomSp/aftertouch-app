@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Stack, useLocalSearchParams, useRouter} from 'expo-router';
-import {useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Image, Pressable, ScrollView, type ScrollViewInstance, StyleSheet, Text, View} from 'react-native';
+import {useEffect, useEffectEvent, useState} from 'react';
+import {ActivityIndicator, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {LIBRARY_STATE_KEY_PREFIX} from '../libraryState';
 
@@ -29,6 +29,7 @@ type PlaybackTarget = {
 };
 
 type FolderContents = 'tracks' | 'empty' | 'other';
+type FolderClassification = {contents: FolderContents; checkedAt: number};
 
 type LibraryResponse = {
     success?: boolean;
@@ -67,6 +68,8 @@ type LibraryResponseItem = {
 const SOURCE_STORAGE_KEY = 'aftertouch.source';
 const LIBRARY_ROOT_STORAGE_KEY = 'aftertouch.library.root';
 const FOLDER_CONTENTS_KEY_PREFIX = 'aftertouch.library.contents.';
+const FOLDER_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const FOLDER_CHECK_CONCURRENCY = 2;
 
 function parameter(value: string | string[] | undefined) {
     return Array.isArray(value) ? value[0] ?? '' : value ?? '';
@@ -172,14 +175,25 @@ function getFolderContents(items: LibraryItem[]): FolderContents {
     return items.length === 0 ? 'empty' : 'other';
 }
 
-async function restoreFolderContents(libraryUrl: string): Promise<Record<string, FolderContents | undefined>> {
+function isFolderContents(value: unknown): value is FolderContents {
+    return value === 'tracks' || value === 'empty' || value === 'other';
+}
+
+async function restoreFolderContents(libraryUrl: string): Promise<Record<string, FolderClassification | undefined>> {
     try {
         const stored = await AsyncStorage.getItem(FOLDER_CONTENTS_KEY_PREFIX + libraryUrl);
         const cached: unknown = stored ? JSON.parse(stored) : null;
         if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
-            return Object.fromEntries(Object.entries(cached)
-                .filter(([, contents]) => contents === 'tracks' || contents === 'empty' || contents === 'other')
-                .map(([path, contents]) => [libraryUrl + path, contents]));
+            const classifications: Record<string, FolderClassification> = {};
+            for (const [path, entry] of Object.entries(cached as Record<string, unknown>)) {
+                if (isFolderContents(entry)) {
+                    classifications[libraryUrl + path] = {contents: entry, checkedAt: 0};
+                } else if (entry && typeof entry === 'object' && 'contents' in entry && isFolderContents(entry.contents)
+                    && 'checkedAt' in entry && typeof entry.checkedAt === 'number') {
+                    classifications[libraryUrl + path] = {contents: entry.contents, checkedAt: entry.checkedAt};
+                }
+            }
+            return classifications;
         }
     } catch {
         // Browsing can continue without cached classifications.
@@ -215,16 +229,23 @@ export default function LibraryScreen() {
     const [sourceBaseUri, setSourceBaseUri] = useState('');
     const deviceBaseUri = 'http://' + ipAddress + ':8090';
     const libraryApiPath = '/api/control/devices/' + ipAddress + '/library';
-    const [items, setItems] = useState<LibraryItem[]>([]);
-    const [folderContents, setFolderContents] = useState<Record<string, FolderContents | undefined>>({});
+    const libraryUrl = sourceBaseUri + libraryApiPath;
+    const [listing, setListing] = useState<{url: string; items: LibraryItem[]}>({url: '', items: []});
+    const {items} = listing;
+    const [query, setQuery] = useState('');
+    const [submittedQuery, setSubmittedQuery] = useState('');
+    const matchingItems = submittedQuery
+        ? items.filter((item) => item.name.toLowerCase().includes(submittedQuery) || item.subtitle.toLowerCase().includes(submittedQuery))
+        : items;
+    const [folderContents, setFolderContents] = useState<Record<string, FolderClassification | undefined>>({});
     const [breadcrumbs, setBreadcrumbs] = useState<LibraryBreadcrumb[]>([]);
     const [browsePath, setBrowsePath] = useState('');
     const [configuredRootName, setConfiguredRootName] = useState('Library');
-    const breadcrumbScrollRef = useRef<ScrollViewInstance>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const folderPlayback = !selectingRoot && folderContents[sourceBaseUri + libraryApiPath + browsePath] === 'tracks'
-        ? getPlaybackTarget(browsePath, breadcrumbs.at(-1)?.name ?? configuredRootName)
+    const parentFolder = breadcrumbs.at(-1);
+    const folderPlayback = !selectingRoot && folderContents[libraryUrl + browsePath]?.contents === 'tracks'
+        ? getPlaybackTarget(browsePath, parentFolder?.name ?? configuredRootName)
         : undefined;
 
     useEffect(() => {
@@ -286,11 +307,55 @@ export default function LibraryScreen() {
         };
     }, [ipAddress, selectingRoot]);
 
-    useEffect(() => {
-        if (breadcrumbs.length > 0) {
-            requestAnimationFrame(() => breadcrumbScrollRef.current?.scrollToEnd({animated: false}));
+    function saveFolderContents(url: string, path: string, entries: LibraryItem[]) {
+        const classification = {contents: getFolderContents(entries), checkedAt: Date.now()};
+        setFolderContents((previous) => ({...previous, [url + path]: classification}));
+        void AsyncStorage.mergeItem(FOLDER_CONTENTS_KEY_PREFIX + url, JSON.stringify({[path]: classification})).catch(() => undefined);
+    }
+
+    const checkListedFolders = useEffectEvent((signal: AbortSignal) => {
+        const now = Date.now();
+        const paths = new Set<string>();
+        for (const item of items) {
+            const checkedAt = folderContents[libraryUrl + item.path]?.checkedAt ?? 0;
+            if (item.isDir && !item.mediaServerId && (checkedAt === 0 || now - checkedAt >= FOLDER_CACHE_MAX_AGE_MS)) {
+                paths.add(item.path);
+            }
         }
-    }, [breadcrumbs]);
+
+        const pending = paths.values();
+        async function checkNextFolders() {
+            while (!signal.aborted) {
+                const next = pending.next();
+                if (next.done) return;
+                const path = next.value;
+                try {
+                    const result = await requestText(libraryUrl + path, {signal});
+                    if (!signal.aborted) saveFolderContents(libraryUrl, path, parseLibraryItems(result));
+                } catch {
+                    // A failed probe leaves the last known classification in place.
+                }
+            }
+        }
+
+        for (let worker = 0; worker < Math.min(paths.size, FOLDER_CHECK_CONCURRENCY); worker += 1) {
+            void checkNextFolders();
+        }
+    });
+
+    useEffect(() => {
+        if (listing.url !== libraryUrl || selectingRoot || loading || listing.items.length === 0) return;
+        const controller = new AbortController();
+        checkListedFolders(controller.signal);
+        return () => controller.abort();
+    }, [listing, libraryUrl, selectingRoot, loading]);
+
+    function search() {
+        const searchTerm = query.trim().toLowerCase();
+        if (loading || !searchTerm) return;
+        setSubmittedQuery(searchTerm);
+        Keyboard.dismiss();
+    }
 
     async function browse(path = '', itemName = 'Library', breadcrumbOverride?: LibraryBreadcrumb[], sourceOverride = sourceBaseUri) {
         if (!ipAddress || (path && !sourceOverride)) {
@@ -301,23 +366,23 @@ export default function LibraryScreen() {
         setLoading(true);
         setError(null);
         try {
-            const target = path ? sourceOverride + libraryApiPath + path : deviceBaseUri + '/listMediaServers';
+            const url = sourceOverride + libraryApiPath;
+            const target = path ? url + path : deviceBaseUri + '/listMediaServers';
             const result = await requestText(target);
             const nextItems = path ? parseLibraryItems(result) : parseMediaServers(result);
             if (path) {
-                const contents = getFolderContents(nextItems);
-                setFolderContents((previous) => ({...previous, [target]: contents}));
-                const cacheKey = FOLDER_CONTENTS_KEY_PREFIX + sourceOverride + libraryApiPath;
-                void AsyncStorage.mergeItem(cacheKey, JSON.stringify({[path]: contents})).catch(() => undefined);
+                saveFolderContents(url, path, nextItems);
             }
             setBreadcrumbs(nextBreadcrumbs);
             setBrowsePath(path);
-            setItems(nextItems);
+            setListing({url: path ? url : '', items: nextItems});
+            setQuery('');
+            setSubmittedQuery('');
             if (ipAddress) {
                 void AsyncStorage.setItem(LIBRARY_STATE_KEY_PREFIX + ipAddress, JSON.stringify({path, breadcrumbs: nextBreadcrumbs}));
             }
         } catch (requestError) {
-            setItems([]);
+            setListing({url: '', items: []});
             setError(requestError instanceof Error ? requestError.message : 'Unable to browse library.');
         } finally {
             setLoading(false);
@@ -364,33 +429,46 @@ export default function LibraryScreen() {
                 )
             }}/>
             <View style={StyleSheet.flatten([styles.safe, {paddingBottom: insets.bottom}])}>
-                {breadcrumbs.length > 0 ? (
-                    <View style={styles.stickyHeader}>
-                        <ScrollView
-                            horizontal
-                            contentContainerStyle={styles.breadcrumbs}
-                            style={styles.breadcrumbScroll}
-                            onContentSizeChange={() => breadcrumbScrollRef.current?.scrollToEnd({animated: false})}
-                            ref={breadcrumbScrollRef}
-                            showsHorizontalScrollIndicator={false}
+                <View style={styles.toolbar}>
+                    {parentFolder ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={loading}
+                            onPress={() => void browse(parentFolder.path, 'Library', breadcrumbs.slice(0, -1))}
+                            style={styles.backButton}
                         >
-                            {breadcrumbs.map((breadcrumb, index) => (
-                                <Pressable
-                                    accessibilityLabel={'Back to ' + breadcrumb.name}
-                                    disabled={loading}
-                                    key={breadcrumb.path + breadcrumb.name}
-                                    onPress={() => void browse(breadcrumb.path, 'Library', breadcrumbs.slice(0, index))}
-                                    style={styles.breadcrumb}
-                                >
-                                    <Text style={styles.breadcrumbText}>{'< ' + breadcrumb.name}</Text>
-                                </Pressable>
-                            ))}
-                        </ScrollView>
+                            <Text style={styles.backButtonText}>Back</Text>
+                        </Pressable>
+                    ) : null}
+                    <View style={styles.searchRow}>
+                        <View style={styles.searchInputSlot}>
+                            <TextInput
+                                accessibilityLabel="Library search"
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                onChangeText={(text) => {
+                                    setQuery(text);
+                                    if (!text.trim()) setSubmittedQuery('');
+                                }}
+                                onSubmitEditing={search}
+                                placeholder="Search this list"
+                                placeholderTextColor="#9ca3af"
+                                returnKeyType="search"
+                                style={styles.searchInput}
+                                value={query}
+                            />
+                        </View>
+                        <Pressable accessibilityLabel="Search Library" accessibilityRole="button"
+                                   disabled={loading || !query.trim()} onPress={search} style={styles.searchButton}>
+                            <Text style={styles.searchButtonText}>⌕</Text>
+                        </Pressable>
                     </View>
-                ) : null}
-                <ScrollView contentContainerStyle={styles.container}>
+                </View>
+                <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
                     {error ? <Text style={styles.error}>{error}</Text> : null}
-                    {!loading && !error && items.length === 0 ? <Text style={styles.message}>{browsePath ? 'Empty folder' : 'No media servers found.'}</Text> : null}
+                    {!loading && !error && matchingItems.length === 0 ? (
+                        <Text style={styles.message}>{submittedQuery ? 'No matching entries.' : browsePath ? 'Empty folder' : 'No media servers found.'}</Text>
+                    ) : null}
                     {folderPlayback ? (
                         <Pressable
                             accessibilityLabel={'Play folder ' + folderPlayback.name}
@@ -402,8 +480,8 @@ export default function LibraryScreen() {
                             <Text style={styles.playFolderButtonText}>▶ Play folder</Text>
                         </Pressable>
                     ) : null}
-                    {items.map((item) => {
-                        const contents = item.isDir ? folderContents[sourceBaseUri + libraryApiPath + item.path] : undefined;
+                    {matchingItems.map((item) => {
+                        const contents = item.isDir ? folderContents[libraryUrl + item.path]?.contents : undefined;
                         const classification = contents === 'empty' ? 'Empty folder' : '';
                         const subtitle = classification || item.subtitle;
                         const playback = !selectingRoot && (isPlayableTrack(item) || contents === 'tracks')
@@ -480,13 +558,16 @@ const styles = StyleSheet.create({
         top: 0
     },
     container: {flexGrow: 1, padding: 24, gap: 12},
-    stickyHeader: {backgroundColor: '#0b0b0b', paddingHorizontal: 24, paddingTop: 12, zIndex: 1},
     headerTitle: {maxWidth: 220},
     headerTitleText: {color: '#f5f5f5', fontSize: 18, fontWeight: '600'},
-    breadcrumbScroll: {flexGrow: 0, height: 40},
-    breadcrumbs: {alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 40},
-    breadcrumb: {paddingHorizontal: 4, paddingVertical: 6},
-    breadcrumbText: {color: '#f87171', fontSize: 16, fontWeight: '600'},
+    toolbar: {alignItems: 'center', flexDirection: 'row', gap: 12, paddingHorizontal: 24, paddingTop: 12},
+    backButton: {justifyContent: 'center', minHeight: 44, paddingHorizontal: 4},
+    backButtonText: {color: '#f87171', fontSize: 16, fontWeight: '600'},
+    searchRow: {alignItems: 'center', flex: 1, flexDirection: 'row', gap: 8, marginLeft: 'auto', maxWidth: 360, minWidth: 0},
+    searchInputSlot: {alignItems: 'flex-end', flex: 1, minWidth: 0},
+    searchInput: {borderColor: '#6b7280', borderRadius: 10, borderWidth: 1, color: '#ffffff', fontSize: 16, minHeight: 48, paddingHorizontal: 14, paddingVertical: 12, width: '50%'},
+    searchButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 10, height: 48, justifyContent: 'center', width: 52},
+    searchButtonText: {color: '#111111', fontSize: 28, lineHeight: 32},
     item: {alignItems: 'center', backgroundColor: '#1f2937', borderRadius: 12, flexDirection: 'row', gap: 14, minHeight: 72, paddingHorizontal: 12},
     itemBrowse: {alignItems: 'center', alignSelf: 'stretch', flex: 1, flexDirection: 'row', gap: 14, paddingVertical: 12},
     itemDisabled: {opacity: 0.82},

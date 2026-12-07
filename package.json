@@ -18,7 +18,7 @@
     "android:emulator": "scripts/run-application.sh",
     "test": "jest",
     "android:device": "scripts/run-application.sh",
-    "release:github": "./scripts/release-github.sh"
+    "release:github": "./scripts/release.sh"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
