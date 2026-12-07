@@ -74,7 +74,8 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 ### Browsing and playback
 
 - In playback mode, the Library opens the device's last successful browse location, the configured root if there is no saved location, or the media-server list if neither is set.
-- Tap a folder row to browse it. Scrollable breadcrumbs open earlier levels. The `<device> Library` header returns to the previous screen.
+- Tap a folder row to browse it. A single `Back` button opens the previous library level when one exists. The `<device> Library` header returns to the previous screen.
+- The search field and button sit to the right of `Back`. Submit with the search button or keyboard to filter the current list by name or subtitle, ignoring case. Clear the field or navigate to another level to see the full list again.
 - A successful playback request returns to the device screen. While a request is in progress, the Library shows a loading indicator and disables browse and playback actions. Failed requests display an error. Empty results show `Empty folder` or `No media servers found.` according to the current level.
 
 ### Library entries
@@ -94,9 +95,10 @@ The service supplies the entry names. The server-root fixture lists `Browse Fold
 ### Saved location and folder cache
 
 - A successful browse saves the current path and breadcrumbs in AsyncStorage under `aftertouch.library.state.<ip_address>`. The device's Power, preset, and Bluetooth actions clear that saved location.
-- AsyncStorage stores folder classifications under `aftertouch.library.contents.<library_url>`. The key includes the configured Aftertouch source and selected device IP. Each folder path is recorded as `tracks`, `empty`, or `other`.
+- AsyncStorage stores folder classifications under `aftertouch.library.contents.<library_url>`. The key includes the configured Aftertouch source and selected device IP. Each folder path is recorded as `tracks`, `empty`, or `other` with the time it was checked.
 - The Library restores cached classifications when opened. Known playable rows show their Play buttons as soon as the list is available. If the restored location is a known playable folder, its `Play folder` button appears disabled while the folder refreshes. A successful refresh enables it if the folder still contains playable tracks and removes it otherwise.
-- A successful browse updates that folder's cached classification. A failed browse leaves the last known classification in the cache. Clearing the saved browse location preserves folder classifications.
+- After displaying a folder list in playback mode, the Library checks listed folders with no cached result or a result at least 24 hours old. It checks immediate contents with at most two concurrent background requests. Browsing and playback remain available while those checks run.
+- A successful browse or background check updates that folder's cached classification. A failed check preserves the last known result. Clearing the saved browse location preserves folder classifications.
 
 ## Using API
 
