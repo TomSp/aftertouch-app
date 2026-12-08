@@ -5,16 +5,12 @@ ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BUILD_DIR="$ROOT_DIR/build"
 ANDROID_DIR="$ROOT_DIR/android"
 OUTPUT_DIR="$BUILD_DIR/artifacts"
-MODE="${1:-apk}"
 SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$ROOT_DIR/sdk/android-sdk}}"
 
-case "$MODE" in
-  apk|aab) ;;
-  *)
-    echo "Usage: $0 [apk|aab]" >&2
-    exit 1
-    ;;
-esac
+if [ "$#" -ne 0 ]; then
+  echo "Usage: $0 (builds both APK and AAB)" >&2
+  exit 1
+fi
 
   AFTERTOUCH_RELEASE_KEYSTORE="$HOME/.ssh/aftertouch-release.keystore"
   AFTERTOUCH_RELEASE_KEY_ALIAS="aftertouch"
@@ -110,26 +106,19 @@ export AFTERTOUCH_RELEASE_KEY_ALIAS
 export AFTERTOUCH_RELEASE_STORE_PASSWORD
 export AFTERTOUCH_RELEASE_KEY_PASSWORD
 
-mkdir -p "$OUTPUT_DIR"
 cd "$ANDROID_DIR"
+./gradlew assembleRelease bundleRelease
 
-case "$MODE" in
-  apk)
-    ./gradlew assembleRelease
-    ARTIFACT="app/build/outputs/apk/release/app-release.apk"
-    OUTPUT_FILE="$OUTPUT_DIR/aftertouch-release.apk"
-    ;;
-  aab)
-    ./gradlew bundleRelease
-    ARTIFACT="app/build/outputs/bundle/release/app-release.aab"
-    OUTPUT_FILE="$OUTPUT_DIR/aftertouch-release.aab"
-    ;;
-esac
+APK="app/build/outputs/apk/release/app-release.apk"
+AAB="app/build/outputs/bundle/release/app-release.aab"
+for ARTIFACT in "$APK" "$AAB"; do
+  if [ ! -f "$ARTIFACT" ]; then
+    echo "Expected release artifact not found: $ARTIFACT" >&2
+    exit 1
+  fi
+done
 
-if [ ! -f "$ARTIFACT" ]; then
-  echo "Expected release artifact not found: $ARTIFACT" >&2
-  exit 1
-fi
-
-cp "$ARTIFACT" "$OUTPUT_FILE"
-echo "$OUTPUT_FILE"
+mkdir -p "$OUTPUT_DIR"
+cp "$APK" "$OUTPUT_DIR/aftertouch-release.apk"
+cp "$AAB" "$OUTPUT_DIR/aftertouch-release.aab"
+printf '%s\n' "$OUTPUT_DIR/aftertouch-release.apk" "$OUTPUT_DIR/aftertouch-release.aab"

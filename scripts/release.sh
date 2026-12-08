@@ -2,7 +2,6 @@
 set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-MODE="${RELEASE_MODE:-apk}"
 BUMP="${RELEASE_BUMP:-patch}"
 REMOTE="${GIT_REMOTE:-origin}"
 BRANCH="${GIT_BRANCH:-}"
@@ -10,11 +9,11 @@ RELEASE_NOTES="${RELEASE_NOTES:-}"
 
 usage() {
   cat >&2 <<EOF
-Usage: $0 [options] [apk|aab] [patch|minor]
+Usage: $0 [options] [patch|minor]
 
-Builds the current version (or bumps minor version before building), tags it,
-publishes a GitHub release with the built artifact, then bumps the version to
-the next patch and pushes that bump commit.
+Builds both an APK and an AAB for the current version (or bumps the minor
+version before building), tags it, publishes a GitHub release with both files,
+then bumps the version to the next patch and pushes that bump commit.
 
 Options:
   --patch         Release current version and bump patch version after release (default).
@@ -160,9 +159,6 @@ NODE
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    apk|aab)
-      MODE="$1"
-      ;;
     patch|minor)
       BUMP="$1"
       ;;
@@ -200,15 +196,6 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-
-case "$MODE" in
-  apk|aab) ;;
-  *)
-    echo "Unknown release artifact mode: $MODE" >&2
-    usage
-    exit 1
-    ;;
-esac
 
 case "$BUMP" in
   patch|minor) ;;
@@ -266,15 +253,15 @@ if [ "$BUMP" = "minor" ]; then
   git commit -m "Bump version to $VERSION"
 fi
 
-"$ROOT_DIR/scripts/build-release.sh" "$MODE"
-case "$MODE" in
-  apk) ARTIFACT="$ROOT_DIR/build/artifacts/aftertouch-release.apk" ;;
-  aab) ARTIFACT="$ROOT_DIR/build/artifacts/aftertouch-release.aab" ;;
-esac
-if [ ! -f "$ARTIFACT" ]; then
-  echo "Release artifact was not created: $ARTIFACT" >&2
-  exit 1
-fi
+"$ROOT_DIR/scripts/build-release.sh"
+APK="$ROOT_DIR/build/artifacts/aftertouch-release.apk"
+AAB="$ROOT_DIR/build/artifacts/aftertouch-release.aab"
+for ARTIFACT in "$APK" "$AAB"; do
+  if [ ! -f "$ARTIFACT" ]; then
+    echo "Release artifact was not created: $ARTIFACT" >&2
+    exit 1
+  fi
+done
 
 if [ -n "$(git status --porcelain)" ]; then
   echo "Build changed the worktree; refusing to tag a dirty tree." >&2
@@ -294,7 +281,7 @@ printf 'Final release notes for %s:\n%s\n' "$TAG" "$NOTES"
 git tag -a "$TAG" -m "Release $TAG"
 git push "$REMOTE" "$TAG"
 
-gh release create "$TAG" "$ARTIFACT" --title "$TAG" --notes "$NOTES"
+gh release create "$TAG" "$APK" "$AAB" --title "$TAG" --notes "$NOTES"
 
 NEXT_VERSION=$(bump_version patch)
 git add package.json package-lock.json app.json

@@ -72,7 +72,7 @@ Use the private upload key to sign the bundles you submit to Play Console. The e
      printf '\n'
      export AFTERTOUCH_RELEASE_STORE_PASSWORD
      AFTERTOUCH_RELEASE_KEYSTORE="$HOME/.android/aftertouch-signing/aftertouch-upload.p12" \
-       ./scripts/build-release.sh aab
+       ./scripts/build-release.sh
    )
    ```
 
