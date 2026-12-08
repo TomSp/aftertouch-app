@@ -4,6 +4,8 @@
 
 [Participate via test stream on Google Play](https://play.google.com/store/apps/details?id=berlin.spengler.aftertouch.app)
 
+[Request test access by email](mailto:tom@spengler.berlin)
+
 ## Description
 
 This repository is scaffolded as an Expo + TypeScript Android app.
