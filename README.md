@@ -1,5 +1,11 @@
 # Aftertouch Android App 
 
+![Aftertouch speaker controls with station presets, volume, and playback buttons](assets/presentation/aftertouch-google-play-screenshot-1024x500.png)
+
+[Participate via test stream on Google Play](https://play.google.com/store/apps/details?id=berlin.spengler.aftertouch.app)
+
+## Description
+
 This repository is scaffolded as an Expo + TypeScript Android app.
 
 The app uses Expo SDK 58 and React Native 0.88. Use Node.js 24.15 or newer on the Node.js 24 release line (24.22.1 is verified).
