@@ -68,15 +68,14 @@ export default function HomeScreen() {
 
             try {
                 const devicesUri = storedSource + '/setup/devices';
-//                console.info('[Aftertouch] Fetching devices from ' + devicesUri);
+                console.info('[Aftertouch] Device discovery GET /setup/devices');
                 const response = await fetch(devicesUri);
+                console.info('[Aftertouch] Device discovery returned HTTP ' + response.status);
                 if (!response.ok) {
                     setError('Request failed with status ' + response.status);
                     setDevices([]);
                 } else {
-
                     const payload: unknown = await response.json();
-                    //                  console.info('[Aftertouch] Devices response from ' + devicesUri + ' returned HTTP ' + response.status);
                     if (mounted) {
                         setDevices(getDevices(payload));
                     }

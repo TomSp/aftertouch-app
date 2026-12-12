@@ -168,7 +168,7 @@ export default function TuneInScreen() {
             const target = path
                 ? tuneInBaseUri + path
                 : tuneInBaseUri + '/navigate';
-//            console.info('[Aftertouch] navigate target' + target);
+            console.info(path ? '[Aftertouch] TuneIn folder requested' : '[Aftertouch] TuneIn root requested');
             const result = await requestText(target);
             setBrowseBreadcrumbs(breadcrumbs);
             setBrowsePath(path);

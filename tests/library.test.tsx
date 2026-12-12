@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {act, fireEvent, render, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, render, waitFor, within} from '@testing-library/react-native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import LibraryScreen from '../src/app/library';
 
@@ -34,7 +34,9 @@ function renderLibrary() {
 describe('LibraryScreen', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.spyOn(console, 'info').mockImplementation(() => undefined);
         (AsyncStorage.getItem as jest.Mock).mockImplementation((key: string) => Promise.resolve(key.startsWith('aftertouch.library.state.') || key === 'aftertouch.library.root' ? null : 'http://azsound.home.spengler.berlin:8000'));
+        jest.mocked(AsyncStorage.mergeItem).mockResolvedValue(undefined);
         global.fetch = jest.fn().mockImplementation(async (uri: string, options?: RequestInit) => {
             if (options?.signal) throw new Error('No background response configured');
             return {
@@ -42,6 +44,240 @@ describe('LibraryScreen', () => {
                 text: async () => uri.includes('location=1&type=dir') ? musicBrowseResponse : uri.includes('/api/control/devices/192.168.1.187/library/browse') ? rootBrowseResponse : mediaServersResponse
             };
         });
+    });
+
+    afterEach(() => {
+        jest.mocked(console.info).mockRestore();
+    });
+
+    it.each([
+        {
+            folder: 'Abba/Gold - Greatest Hits',
+            releaseId: 'bd799a63-d408-4c9e-b0d9-20302a94d6a1',
+            title: 'Gold: Greatest Hits',
+            query: 'artist:"Abba" AND release:"Gold Greatest Hits" AND format:CD'
+        },
+        {
+            folder: 'U2/18 Singles',
+            releaseId: '9a82631a-6fd9-4159-8b3c-505cfb20fb65',
+            title: 'U218 Singles',
+            query: 'artist:"U2" AND release:("18 Singles" OR "U218 Singles") AND format:CD'
+        }
+    ])('searches for the $folder cover and restores it when reopened', async ({folder, releaseId, title, query}) => {
+        const [artist, album] = folder.split('/');
+        const path = JSON.parse(savedMusicState).path as string;
+        const state = JSON.stringify({path, breadcrumbs: [
+            {path: '', name: 'Media Server'},
+            {path: '/browse?account=server%2F0', name: artist},
+            {path: '/browse?account=server%2F0&location=artist&type=dir', name: album}
+        ]});
+        const cacheKey = 'aftertouch.library.covers.http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library';
+        const coverUrl = 'https://coverartarchive.org/release/' + releaseId + '/front-250';
+        let savedCovers = JSON.stringify({[path]: {checkedAt: Date.now()}});
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === cacheKey) return savedCovers;
+            if (key.startsWith('aftertouch.library.state.')) return state;
+            if (key === 'aftertouch.source') return 'http://azsound.home.spengler.berlin:8000';
+            return null;
+        });
+        jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
+            if (key === cacheKey) savedCovers = value;
+        });
+        jest.mocked(global.fetch).mockImplementation(async (input, options) => {
+            const url = String(input);
+            if (url.startsWith('https://musicbrainz.org/ws/2/release/?')) {
+                return Response.json({releases: [
+                    {id: '76df3287-6cda-33eb-8e9a-044b5e15ffdd', title: 'CD with missing artwork'},
+                    {id: releaseId, title},
+                    {id: '1dc4c347-a1db-32aa-b14f-bc9cc507b843', title: 'The Reissue'}
+                ]});
+            }
+            if (options?.signal) throw new Error('No background response configured');
+            const entries = [{
+                sourceAccount: 'server/0', location: 'track', type: 'track', name: 'Track One', playable: true
+            }];
+            return {
+                ok: true,
+                text: async () => url.endsWith(path) ? JSON.stringify({data: {entries}}) : rootBrowseResponse
+            } as Response;
+        });
+
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+        expect(screen.getByLabelText('Album title')).toHaveProp('value', album.replace(' - ', ' '));
+        expect(screen.getByLabelText('Album artist')).toHaveProp('value', artist);
+        expect(jest.mocked(global.fetch).mock.calls.some(([url]) => String(url).startsWith('https://musicbrainz.org/'))).toBe(false);
+        expect(screen.getByRole('button', {name: 'Search MusicBrainz'})).toBeEnabled();
+        await fireEvent.changeText(screen.getByLabelText('Album title'), album);
+        await fireEvent.press(screen.getByRole('button', {name: 'Search MusicBrainz'}));
+
+        const missingCover = await screen.findByLabelText('Front cover for CD with missing artwork', {}, {timeout: 3000});
+        expect(screen.queryByLabelText('Front cover for ' + title)).toBeNull();
+        await fireEvent(missingCover, 'error');
+        const cover = await screen.findByLabelText('Front cover for ' + title);
+        expect(cover).toHaveProp('source', {uri: coverUrl});
+        expect(console.info).toHaveBeenCalledWith(
+            expect.stringMatching(/MusicBrainz #\d+ GET https:\/\/musicbrainz\.org\/ws\/2\/release\/$/)
+        );
+        expect(console.info).toHaveBeenCalledWith(expect.stringContaining('HTTP 200'), {
+            contentType: 'application/json', retryAfter: null
+        });
+        expect(console.info).toHaveBeenCalledWith(expect.stringContaining('response body'), expect.stringContaining(releaseId));
+        const call = jest.mocked(global.fetch).mock.calls.find(([url]) => String(url).startsWith('https://musicbrainz.org/'));
+        expect(new URL(String(call?.[0])).searchParams.get('query')).toBe(query);
+        expect(call?.[1]?.headers).toEqual({'User-Agent': expect.stringContaining('Aftertouch/')});
+        expect(screen.queryByLabelText('Front cover for The Reissue')).toBeNull();
+        await fireEvent(cover, 'load');
+        await fireEvent.press(screen.getByRole('button', {name: 'Use cover for ' + title}));
+        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(cacheKey, JSON.stringify({[path]: releaseId}));
+        expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
+        await screen.unmount();
+
+        const reopened = await renderLibrary();
+        expect(await reopened.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
+        await fireEvent.press(reopened.getByRole('button', {name: 'Back'}));
+        expect(await reopened.findByLabelText('Cover art for Music')).toHaveProp('source', {uri: coverUrl});
+        expect(within(reopened.getByLabelText('Browse Music')).queryByText('♪', {includeHiddenElements: true})).toBeNull();
+        expect(reopened.getByLabelText('Play Music')).toBeEnabled();
+    });
+
+    it('sets the first available cover for a listed album and keeps server artwork', async () => {
+        const {path, breadcrumbs} = JSON.parse(savedMusicState) as {path: string; breadcrumbs: {path: string; name: string}[]};
+        const state = JSON.stringify({path, breadcrumbs: [breadcrumbs[0], {...breadcrumbs[1], name: 'Abba'}]});
+        const account = 'server/0';
+        const albumPath = '/browse?account=server%2F0&location=gold&type=dir';
+        const title = 'Gold - Greatest Hits';
+        const releaseId = 'bd799a63-d408-4c9e-b0d9-20302a94d6a1';
+        const coverUrl = 'https://coverartarchive.org/release/' + releaseId + '/front-250';
+        const serverImage = 'http://server/cover.jpg';
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key.startsWith('aftertouch.library.state.')) return state;
+            return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+        });
+        jest.mocked(global.fetch).mockImplementation(async (input, options) => {
+            const url = String(input);
+            if (url.startsWith('https://musicbrainz.org/')) {
+                expect(new URL(url).searchParams.get('query')).toBe('artist:"Abba" AND release:"Gold Greatest Hits" AND format:CD');
+                return Response.json({releases: [
+                    {id: '52cdc6f2-5942-430b-aff9-4c3496e1f893', title},
+                    {id: releaseId, title},
+                    {id: '159d12a8-f7d2-371e-9482-606d50b968ff', title}
+                ]});
+            }
+            if (url.startsWith('https://coverartarchive.org/')) {
+                expect(options?.method).toBe('HEAD');
+                return url === coverUrl
+                    ? new Response(null, {headers: {'content-type': 'image/jpeg'}})
+                    : new Response(null, {status: 404});
+            }
+            const entries = url.endsWith(path) ? [
+                {name: title, sourceAccount: account, location: 'gold', type: 'dir', isDir: true},
+                {name: 'With server art', sourceAccount: account, location: 'server-art', type: 'dir', isDir: true, imageUrl: serverImage}
+            ] : [{name: 'Track One', sourceAccount: account, location: 'track', type: 'track', playable: true}];
+            return Response.json({data: {entries}});
+        });
+
+        const screen = await renderLibrary();
+        expect(await screen.findByLabelText('Cover art for ' + title, {}, {timeout: 3000})).toHaveProp('source', {uri: coverUrl});
+        expect(screen.getByLabelText('Cover art for With server art')).toHaveProp('source', {uri: serverImage});
+        expect(screen.getByLabelText('Play ' + title)).toBeEnabled();
+        const requests = jest.mocked(global.fetch).mock.calls.map(([url]) => String(url));
+        expect(requests.filter((url) => url.startsWith('https://coverartarchive.org/'))).toEqual([
+            'https://coverartarchive.org/release/52cdc6f2-5942-430b-aff9-4c3496e1f893/front-250', coverUrl
+        ]);
+        expect(requests.filter((url) => url.startsWith('https://musicbrainz.org/'))).toHaveLength(1);
+        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(
+            expect.stringContaining('aftertouch.library.covers.'), JSON.stringify({[albumPath]: releaseId})
+        );
+    });
+
+    it('caches a miss for 24 hours and retries after expiry without caching a request failure', async () => {
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        const hour = 60 * 60 * 1000;
+        const firstSearchAt = Date.now();
+        const now = jest.spyOn(Date, 'now').mockReturnValue(firstSearchAt);
+        const cacheKey = 'aftertouch.library.covers.http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library';
+        let savedCovers: string | null = null;
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === cacheKey) return savedCovers;
+            if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
+            return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+        });
+        jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
+            if (key === cacheKey) savedCovers = value;
+        });
+        const searchResults = jest.fn()
+            .mockImplementationOnce(() => Response.json({releases: []}))
+            .mockImplementation(() => new Response('MusicBrainz is busy.', {
+                status: 503, headers: {'content-type': 'text/plain', 'retry-after': '5'}
+            }));
+        jest.mocked(global.fetch).mockImplementation(async (input) => {
+            if (String(input).startsWith('https://musicbrainz.org/')) return searchResults();
+            return Response.json({data: {entries: [
+                {name: 'Track One', sourceAccount: 'server/0', location: 'track', type: 'track', playable: true}
+            ]}});
+        });
+
+        try {
+            const screen = await renderLibrary();
+            const miss = JSON.stringify({[path]: {checkedAt: firstSearchAt}});
+            await waitFor(() => expect(savedCovers).toBe(miss), {timeout: 3000});
+            expect(screen.queryByLabelText('Folder cover art')).toBeNull();
+            await screen.unmount();
+
+            now.mockReturnValue(firstSearchAt + 24 * hour - 1);
+            const reopened = await renderLibrary();
+            expect(await reopened.findByRole('button', {name: 'Find cover art'})).toBeEnabled();
+            expect(searchResults).toHaveBeenCalledTimes(1);
+            await reopened.unmount();
+
+            now.mockReturnValue(firstSearchAt + 24 * hour);
+            const expired = await renderLibrary();
+            await waitFor(() => expect(searchResults).toHaveBeenCalledTimes(2), {timeout: 3000});
+            expect(savedCovers).toBe(miss);
+            expect(expired.queryByLabelText('Folder cover art')).toBeNull();
+            expect(console.info).toHaveBeenCalledWith(expect.stringContaining('HTTP 503'), {
+                contentType: 'text/plain', retryAfter: '5'
+            });
+            await waitFor(() => expect(console.info).toHaveBeenCalledWith(
+                expect.stringContaining('response body'), 'MusicBrainz is busy.'
+            ));
+            await fireEvent.press(expired.getByRole('button', {name: 'Find cover art'}));
+            await fireEvent.press(expired.getByRole('button', {name: 'Search MusicBrainz'}));
+            expect(await expired.findByText('MusicBrainz search failed (HTTP 503). Try again in a moment.', {}, {timeout: 3000})).toBeTruthy();
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it.each([false, true])('uses the parent folder as cover search artist (configured root: %s)', async (configuredRoot) => {
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (configuredRoot && key === 'aftertouch.library.root') return JSON.stringify({path: JSON.parse(savedMusicState).path, name: 'My — Música!'});
+            if (!configuredRoot && key.startsWith('aftertouch.library.state.')) return savedMusicState;
+            if (key === 'aftertouch.source') return 'http://azsound.home.spengler.berlin:8000';
+            return null;
+        });
+        const browse = global.fetch;
+        const albumResponse = JSON.stringify({data: {entries: [{
+            sourceAccount: 'server/0', location: 'track', type: 'track', name: 'Track One', playable: true,
+            album: 'Été: Live - 2024!', albumArtist: 'Tagged Artist'
+        }]}});
+        global.fetch = jest.fn().mockImplementation((input, options) => {
+            if (String(input).includes('location=1%247&type=dir')) {
+                return Promise.resolve({ok: true, text: async () => albumResponse});
+            }
+            return browse(input, options);
+        });
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+        expect(screen.getByLabelText('Album title')).toHaveProp('value', configuredRoot ? 'My Música' : 'Music');
+        expect(screen.getByLabelText('Album artist')).toHaveProp('value', '');
+        await fireEvent.press(screen.getByRole('button', {name: 'Close'}));
+
+        await fireEvent.press(screen.getByLabelText('Browse Album'));
+        await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+        expect(screen.getByLabelText('Album title')).toHaveProp('value', 'Été Live 2024');
+        expect(screen.getByLabelText('Album artist')).toHaveProp('value', configuredRoot ? 'My Música' : 'Music');
     });
 
     it('loads media servers from the selected device and browses the selected server through the configured source', async () => {
@@ -183,6 +419,7 @@ describe('LibraryScreen', () => {
         const foregroundFetch = jest.mocked(global.fetch).getMockImplementation()!;
         const probes: Array<{url: string; finish: (payload: string) => void}> = [];
         jest.mocked(global.fetch).mockImplementation((url, options) => {
+            if (String(url).startsWith('https://musicbrainz.org/')) return foregroundFetch(url, options);
             if (!options?.signal) return foregroundFetch(url, options);
             return new Promise((resolve) => {
                 probes.push({url: String(url), finish: (payload) => resolve({ok: true, text: async () => payload} as Response)});

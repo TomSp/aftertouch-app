@@ -13,7 +13,7 @@ Usage: $0 [options] [patch|minor]
 
 Builds both an APK and an AAB for the current version (or bumps the minor
 version before building), tags it, publishes a GitHub release with both files,
-then bumps the version to the next patch and pushes that bump commit.
+pushes the next patch version, then uploads the AAB to Google Play as a draft.
 
 Options:
   --patch         Release current version and bump patch version after release (default).
@@ -27,6 +27,8 @@ Environment:
   RELEASE_NOTES   Optional initial release notes text. Defaults to commit messages since the latest v* tag.
   RELEASE_EDITOR  Editor command for release notes. Defaults to VISUAL, EDITOR, or vi.
   RELEASE_BUMP    Version bump type ('patch' or 'minor'). Defaults to patch.
+  PLAY_SERVICE_ACCOUNT_JSON  Path to a Google Play service-account key file.
+  PLAY_TRACK      Google Play release track. Defaults to internal.
 EOF
 }
 
@@ -218,6 +220,7 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 
 require_command gh
+"$ROOT_DIR/scripts/upload-play-store.sh" --check
 
 if [ -z "$BRANCH" ]; then
   BRANCH=$(git branch --show-current)
@@ -288,4 +291,10 @@ git add package.json package-lock.json app.json
 git commit -m "Bump version to $NEXT_VERSION"
 git push "$REMOTE" "$BRANCH"
 
-printf 'Released %s and bumped version to %s\n' "$TAG" "$NEXT_VERSION"
+printf 'Released %s on GitHub and bumped version to %s\n' "$TAG" "$NEXT_VERSION"
+
+if ! "$ROOT_DIR/scripts/upload-play-store.sh" "$AAB"; then
+  printf 'Google Play upload failed. The GitHub release and version bump are already pushed.\n' >&2
+  printf 'Check the Play Console, then retry only the upload with ./scripts/upload-play-store.sh.\n' >&2
+  exit 1
+fi

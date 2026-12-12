@@ -128,7 +128,6 @@ export default function DeviceScreen() {
                 requestText(baseUri + '/volume'),
                 requestText(baseUri + '/presets')
             ]);
-//            console.info('[Aftertouch] Device status response from ' + baseUri);
             const nextStatus = {
                 source: xmlAttribute(nowPlayingXml, 'nowPlaying', 'source') || 'Unknown',
                 playStatus: xmlTag(nowPlayingXml, 'playStatus') || '',
@@ -136,7 +135,6 @@ export default function DeviceScreen() {
                 artist: xmlTag(nowPlayingXml, 'artist') || xmlTag(nowPlayingXml, 'artistName') || ''
             };
             setStatus(nextStatus);
-//            console.info('[Aftertouch] Device status' + status?.playStatus);
             const nextVolume = {
                 target: Number(xmlTag(volumeXml, 'targetvolume')) || 0,
                 actual: Number(xmlTag(volumeXml, 'actualvolume')) || 0,

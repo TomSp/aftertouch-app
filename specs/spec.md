@@ -69,7 +69,7 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 ### Library root selection
 
 - The root picker opens at the selected device's media-server list. Browse to a folder and long-press its row or tap its `Select` button to save it as the root. Playback controls are hidden in the picker.
-- The root is an app-wide setting stored in AsyncStorage as `aftertouch.library.root`, with the folder's browse `path` and display `name`. Selecting a root clears the selected device's saved browse location and returns to Settings.
+- The root is an app-wide setting stored in AsyncStorage as `aftertouch.library.root`, with the folder's browse `path`, display `name`, and server-supplied image when available. Selecting a root clears the selected device's saved browse location and returns to Settings.
 
 ### Browsing and playback
 
@@ -83,8 +83,8 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 | Entry | Display and behavior |
 | --- | --- |
 | Media server | Shows the server name and any available manufacturer, model, and IP address. Tap to open its root. |
-| Folder or navigation item | Opens the supplied browse path. Shows a subtitle and artwork when supplied by the navigation response. |
-| Folder containing playable tracks | Shows a musical note. If its path identifies a playback target, it also shows a row-level Play button and a `Play folder` button inside the folder. |
+| Folder or navigation item | Opens the supplied browse path. Shows a subtitle when supplied. The media server's artwork or a saved cover takes the place of the folder icon when available. |
+| Folder containing playable tracks | The folder icon shows a musical note when the row has no cover. If the path identifies a playback target, the row shows a Play button and the folder view shows a `Play folder` button. |
 | Empty folder | Shows `Empty folder` below the folder name. The row can still be opened. |
 | Other folder | A nonempty folder containing only subfolders or other nonplayable entries stays browsable and has no Play button. An unvisited folder is shown as a regular folder until its contents are known. |
 | Playable track | A non-directory entry with `type: "track"` and `playable: true` shows a Play button. Its row does not open a browse view. |
@@ -92,12 +92,21 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 
 The service supplies the entry names. The server-root fixture lists `Browse Folders`, `Music`, `Pictures`, and `Video`. The Music fixture lists `Album`, `All Music`, `Artist`, `Folders`, `Genre`, `Playlists`, and `Recently Added`. The fixture represents `All Music` as a playable track and the other Music entries as folders.
 
+### Cover art
+
+- In playback mode, the Library automatically searches for artwork for the open folder and listed folders that contain playable tracks and lack artwork. It sends the same album title and optional artist as the manual search to MusicBrainz. It saves the first CD release in search order with an available front cover from the Cover Art Archive. Server artwork and saved covers take priority.
+- A completed automatic search with no cover is cached by folder for 24 hours. The Library can retry it on the next visit after that period. Request failures leave the folder eligible for retry, and manual search is available during the cache period.
+- Open a playable folder without server-supplied artwork and tap `Find cover art`. The picker positions its header below the top safe area with extra spacing. It uses the immediate parent folder name as the artist. When the parent folder is unavailable, the picker uses a consistent album artist from the track tags if available. The picker uses a consistent album title from the track tags or falls back to the current folder name. It replaces punctuation and symbols with spaces in both prefilled fields, keeping accented letters and numbers. Both fields are editable.
+- `Search MusicBrainz` replaces punctuation and symbols with spaces in the entered title and optional artist, then searches up to 12 releases with `format:CD`. When the artist ends with a digit and the album title starts with a digit, the search also tries the joined title, such as `U218 Singles`. The app previews the first front cover it can load from the Cover Art Archive. `Use cover` saves the preview. The search requires no account or token.
+- The cover appears inside the folder and on its row in the parent listing. `Change cover art` reopens the picker. AsyncStorage stores the MusicBrainz release ID or the time of a completed search with no cover by browse path under `aftertouch.library.covers.<library_url>`.
+- MusicBrainz diagnostics log each request, HTTP status, elapsed time, content type, and any retry delay. Development builds also log an Info-level response preview limited to 8,000 characters. Automatic cover checks log the Cover Art Archive HTTP status. Manual MusicBrainz errors show the HTTP status when available.
+
 ### Saved location and folder cache
 
 - A successful browse saves the current path and breadcrumbs in AsyncStorage under `aftertouch.library.state.<ip_address>`. The device's Power, preset, and Bluetooth actions clear that saved location.
 - AsyncStorage stores folder classifications under `aftertouch.library.contents.<library_url>`. The key includes the configured Aftertouch source and selected device IP. Each folder path is recorded as `tracks`, `empty`, or `other` with the time it was checked.
 - The Library restores cached classifications when opened. Known playable rows show their Play buttons as soon as the list is available. If the restored location is a known playable folder, its `Play folder` button appears disabled while the folder refreshes. A successful refresh enables it if the folder still contains playable tracks and removes it otherwise.
-- After displaying a folder list in playback mode, the Library checks listed folders with no cached result or a result at least 24 hours old. It checks immediate contents with at most two concurrent background requests. Browsing and playback remain available while those checks run.
+- After displaying a folder list in playback mode, the Library checks listed folders with no cached classification, a classification at least 24 hours old, or a playable classification that needs a cover lookup. It checks immediate contents with at most two concurrent background requests. Browsing and playback remain available while those checks run.
 - A successful browse or background check updates that folder's cached classification. A failed check preserves the last known result. Clearing the saved browse location preserves folder classifications.
 
 ## Using API
@@ -142,7 +151,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 ### Library API
 
 - Discover media servers with `GET http://<ip_address>:8090/listMediaServers`. Parse XML `media_server` entries with an `id` and a display name. Use `friendly_name`, then `model_name`, then `ip` as the name. The server's initial browse path is `/browse?account=<encoded-server-id/0>`.
-- Browse with `GET <aftertouch_source>/api/control/devices/<ip_address>/library<browse_path>`. For `data.entries`, build the path from the URL-encoded `sourceAccount`, `location`, and `type` fields as `/browse?account=...&location=...&type=...`. Entries require an account, a location, and a non-blank `name`. `isDir` identifies directories.
+- Browse with `GET <aftertouch_source>/api/control/devices/<ip_address>/library<browse_path>`. For `data.entries`, build the path from the URL-encoded `sourceAccount`, `location`, and `type` fields as `/browse?account=...&location=...&type=...`. Entries require an account, a location, and a non-blank `name`. `isDir` identifies directories. When present, `imageUrl` or `image` supplies artwork, and `album` and `albumArtist` supply track tags for the cover search.
 - Also accept navigation items from `data.bmx_sections[].items` or top-level `items`. Resolve each browse path from `_links.bmx_navigate.href`, `_links.navigate.href`, or `path`, and strip a leading `/v1` segment. Display `name` or `title`, `subtitle` or `description`, and `imageUrl` or `image` when available. Skip items without a browse path or display name.
 - Start playback with `POST <aftertouch_source>/api/control/devices/<ip_address>/library/play` and a JSON body containing `account`, `location`, `type`, and `name`. A Play control requires all three identifiers in the entry's `/browse` query string. A folder qualifies when its immediate contents include a playable track.
 
@@ -153,7 +162,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 - Dedicated device API fixtures are stored in `test-data/now-playing.xml`, `test-data/volume.xml`, `test-data/presets.xml`, and `test-data/key-response.xml`.
 - The device API fixtures represent the `/now_playing`, `/volume`, and `/presets` responses, plus the documented `/key` success response. TuneIn fixtures are stored in `test-data/tunein-search.json` and `test-data/tunein-navigate.json`.
 - It verifies that only fixture devices with a non-empty `device_serial_number` are rendered with their `name` and `ip_address`, and that the configured API URI is requested.
-- `tests/library.test.tsx` covers media-server discovery, folder navigation, track and folder playback, restored browse locations, and cached playability refreshed after reopening. Fixtures are `test-data/list-media-servers.xml`, `test-data/library-root-browse.json`, and `test-data/library-music-browse.json`.
+- `tests/library.test.tsx` covers media-server discovery, folder navigation, track and folder playback, restored browse locations, cached playability, and searching for and restoring a saved cover. Fixtures are `test-data/list-media-servers.xml`, `test-data/library-root-browse.json`, and `test-data/library-music-browse.json`.
 - Run the test suite with `npm test -- --runInBand`.
 
 ## Branding
@@ -171,6 +180,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 - SDK mirror downloads into `sdk/android-sdk` by default
 - Run locally with `ANDROID_SDK_ROOT=$PWD/sdk/android-sdk` to keep builds on the cached mirror
 - Run on a connected Android device with `npm run android:device`; the runner proceeds only when ADB reports a device in `device` state
+- Run `scripts/log-output.sh` to stream all logcat tags at Info level and above for the installed release and test builds of Aftertouch. App diagnostics include device discovery requests and HTTP statuses, TuneIn navigation, and cover-art requests.
 - Mirror helper: `./scripts/mirror-android-sdk.sh`
 - Native Android project is generated with `npx expo prebuild --platform android`
 - Run `npm run build:release` to build both the release APK and Android App Bundle (AAB) in `build/artifacts/`.
