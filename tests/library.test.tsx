@@ -73,6 +73,11 @@ describe('LibraryScreen', () => {
         ]});
         const cacheKey = 'aftertouch.library.covers.http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library';
         const coverUrl = 'https://coverartarchive.org/release/' + releaseId + '/front-250';
+        const searchResponse = {releases: [
+            {id: '76df3287-6cda-33eb-8e9a-044b5e15ffdd', title: 'CD with missing artwork'},
+            {id: releaseId, title},
+            {id: '1dc4c347-a1db-32aa-b14f-bc9cc507b843', title: 'The Reissue'}
+        ]};
         let savedCovers = JSON.stringify({[path]: {checkedAt: Date.now()}});
         jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
             if (key === cacheKey) return savedCovers;
@@ -86,11 +91,7 @@ describe('LibraryScreen', () => {
         jest.mocked(global.fetch).mockImplementation(async (input, options) => {
             const url = String(input);
             if (url.startsWith('https://musicbrainz.org/ws/2/release/?')) {
-                return Response.json({releases: [
-                    {id: '76df3287-6cda-33eb-8e9a-044b5e15ffdd', title: 'CD with missing artwork'},
-                    {id: releaseId, title},
-                    {id: '1dc4c347-a1db-32aa-b14f-bc9cc507b843', title: 'The Reissue'}
-                ]});
+                return Response.json(searchResponse);
             }
             if (options?.signal) throw new Error('No background response configured');
             const entries = [{
@@ -122,7 +123,7 @@ describe('LibraryScreen', () => {
         expect(console.info).toHaveBeenCalledWith(expect.stringContaining('HTTP 200'), {
             contentType: 'application/json', retryAfter: null
         });
-        expect(console.info).toHaveBeenCalledWith(expect.stringContaining('response body'), expect.stringContaining(releaseId));
+        expect(console.info).toHaveBeenCalledWith(expect.stringContaining('response body'), JSON.stringify(searchResponse).slice(0, 80));
         const call = jest.mocked(global.fetch).mock.calls.find(([url]) => String(url).startsWith('https://musicbrainz.org/'));
         expect(new URL(String(call?.[0])).searchParams.get('query')).toBe(query);
         expect(call?.[1]?.headers).toEqual({'User-Agent': expect.stringContaining('Aftertouch/')});
@@ -206,9 +207,10 @@ describe('LibraryScreen', () => {
         jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
             if (key === cacheKey) savedCovers = value;
         });
+        const busyResponse = 'MusicBrainz is busy. '.repeat(5);
         const searchResults = jest.fn()
             .mockImplementationOnce(() => Response.json({releases: []}))
-            .mockImplementation(() => new Response('MusicBrainz is busy.', {
+            .mockImplementation(() => new Response(busyResponse, {
                 status: 503, headers: {'content-type': 'text/plain', 'retry-after': '5'}
             }));
         jest.mocked(global.fetch).mockImplementation(async (input) => {
@@ -240,7 +242,7 @@ describe('LibraryScreen', () => {
                 contentType: 'text/plain', retryAfter: '5'
             });
             await waitFor(() => expect(console.info).toHaveBeenCalledWith(
-                expect.stringContaining('response body'), 'MusicBrainz is busy.'
+                expect.stringContaining('response body'), busyResponse
             ));
             await fireEvent.press(expired.getByRole('button', {name: 'Find cover art'}));
             await fireEvent.press(expired.getByRole('button', {name: 'Search MusicBrainz'}));

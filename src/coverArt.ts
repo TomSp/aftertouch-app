@@ -65,7 +65,12 @@ export async function searchCoverReleases(album: string, artist: string, signal:
         retryAfter: response.headers.get('retry-after')
     });
     const body = response.ok || __DEV__ ? await response.text().catch(() => '') : '';
-    if (__DEV__ && body) console.info(logPrefix + ' response body', body.slice(0, MAX_LOG_BODY_LENGTH));
+    if (__DEV__ && body) {
+        const preview = response.status === 200
+            ? Array.from(body).slice(0, 80).join('')
+            : body.slice(0, MAX_LOG_BODY_LENGTH);
+        console.info(logPrefix + ' response body', preview);
+    }
     if (!response.ok) {
         throw new Error('MusicBrainz search failed (HTTP ' + response.status + '). Try again in a moment.');
     }
