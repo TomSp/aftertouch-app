@@ -5,6 +5,7 @@ import {ActivityIndicator, Image, Keyboard, Pressable, ScrollView, StyleSheet, T
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import CoverArtPicker from '../CoverArtPicker';
 import {cleanCoverSearchText, coverArtUrl, findFolderCover} from '../coverArt';
+import {restoreFolderCovers, shouldLookUpFolderCover, storeFolderCover, type FolderCover} from '../libraryCovers';
 import {LIBRARY_STATE_KEY_PREFIX} from '../libraryState';
 
 type LibraryItem = {
@@ -35,7 +36,6 @@ type PlaybackTarget = {
 
 type FolderContents = 'tracks' | 'empty' | 'other';
 type FolderClassification = {contents: FolderContents; checkedAt: number};
-type FolderCover = string | {checkedAt: number};
 
 type LibraryResponse = {
     success?: boolean;
@@ -78,7 +78,6 @@ type LibraryResponseItem = {
 const SOURCE_STORAGE_KEY = 'aftertouch.source';
 const LIBRARY_ROOT_STORAGE_KEY = 'aftertouch.library.root';
 const FOLDER_CONTENTS_KEY_PREFIX = 'aftertouch.library.contents.';
-const FOLDER_COVERS_KEY_PREFIX = 'aftertouch.library.covers.';
 const FOLDER_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const FOLDER_CHECK_CONCURRENCY = 2;
 
@@ -199,29 +198,6 @@ function getAlbumSearch(items: LibraryItem[], folderName: string, artistFolder: 
     return {album: folderAlbum, artist: folderArtist};
 }
 
-async function restoreFolderCovers(libraryUrl: string): Promise<Record<string, FolderCover>> {
-    try {
-        const stored = await AsyncStorage.getItem(FOLDER_COVERS_KEY_PREFIX + libraryUrl);
-        const covers: unknown = stored ? JSON.parse(stored) : null;
-        if (covers && typeof covers === 'object' && !Array.isArray(covers)) {
-            const entries: Record<string, FolderCover> = {};
-            for (const [path, entry] of Object.entries(covers as Record<string, unknown>)) {
-                if (!path.startsWith('/browse?')) continue;
-                if (typeof entry === 'string' && coverArtUrl(entry)) {
-                    entries[path] = entry;
-                } else if (entry && typeof entry === 'object' && 'checkedAt' in entry
-                    && typeof entry.checkedAt === 'number' && Number.isFinite(entry.checkedAt)) {
-                    entries[path] = {checkedAt: entry.checkedAt};
-                }
-            }
-            return entries;
-        }
-    } catch {
-        // Browsing can continue without saved covers.
-    }
-    return {};
-}
-
 function getFolderContents(items: LibraryItem[]): FolderContents {
     if (items.some(isPlayableTrack)) return 'tracks';
     return items.length === 0 ? 'empty' : 'other';
@@ -290,17 +266,16 @@ export default function LibraryScreen() {
         ? items.filter((item) => item.name.toLowerCase().includes(submittedQuery) || item.subtitle.toLowerCase().includes(submittedQuery))
         : items;
     const [folderContents, setFolderContents] = useState<Record<string, FolderClassification | undefined>>({});
-    const [folderCovers, setFolderCovers] = useState<{url: string; entries: Record<string, FolderCover>}>({url: '', entries: {}});
-    const [coverSearch, setCoverSearch] = useState<{path: string; url: string; album: string; artist: string} | null>(null);
+    const [folderCovers, setFolderCovers] = useState<Record<string, FolderCover>>({});
+    const [coverSearch, setCoverSearch] = useState<{path: string; album: string; artist: string} | null>(null);
     const [breadcrumbs, setBreadcrumbs] = useState<LibraryBreadcrumb[]>([]);
     const [browsePath, setBrowsePath] = useState('');
     const [configuredRoot, setConfiguredRoot] = useState<{path: string; name: string; image?: string}>({path: '', name: 'Library'});
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const parentFolder = breadcrumbs.at(-1);
-    const savedCovers = folderCovers.url === libraryUrl ? folderCovers.entries : undefined;
     const providedFolderImage = (parentFolder ?? configuredRoot).image;
-    const folderImage = providedFolderImage || coverArtUrl(savedCovers?.[browsePath]);
+    const folderImage = providedFolderImage || coverArtUrl(folderCovers[browsePath]);
     const currentFolderName = parentFolder?.name ?? configuredRoot.name;
     const folderPlayback = !selectingRoot && folderContents[libraryUrl + browsePath]?.contents === 'tracks'
         ? getPlaybackTarget(browsePath, currentFolderName)
@@ -350,11 +325,11 @@ export default function LibraryScreen() {
                     const url = nextSource + libraryApiPath;
                     const [cached, covers] = await Promise.all([
                         nextSource ? restoreFolderContents(url) : {},
-                        nextSource && !selectingRoot ? restoreFolderCovers(url) : {}
+                        nextSource && !selectingRoot ? restoreFolderCovers() : {}
                     ]);
                     if (!mounted) return;
                     setFolderContents(cached);
-                    setFolderCovers({url, entries: covers});
+                    setFolderCovers(covers);
                     setBrowsePath(path);
                     setBreadcrumbs(nextBreadcrumbs ?? []);
                     await browse(path, nextBreadcrumbs?.at(-1)?.name ?? 'Library', nextBreadcrumbs, nextSource);
@@ -379,11 +354,9 @@ export default function LibraryScreen() {
         void AsyncStorage.mergeItem(FOLDER_CONTENTS_KEY_PREFIX + url, JSON.stringify({[path]: classification})).catch(() => undefined);
     }
 
-    async function saveFolderCover(url: string, path: string, entry: FolderCover) {
-        await AsyncStorage.mergeItem(FOLDER_COVERS_KEY_PREFIX + url, JSON.stringify({[path]: entry}));
-        setFolderCovers((previous) => previous.url === url
-            ? {url, entries: {...previous.entries, [path]: entry}}
-            : previous);
+    async function saveFolderCover(path: string, entry: FolderCover, automatic: boolean) {
+        const saved = await storeFolderCover(path, entry, automatic);
+        setFolderCovers((previous) => ({...previous, [path]: saved}));
     }
 
     const checkListedFolders = useEffectEvent((signal: AbortSignal) => {
@@ -392,8 +365,7 @@ export default function LibraryScreen() {
         let coverQueue = Promise.resolve();
 
         function needsCover(path: string, image?: string) {
-            const cached = savedCovers?.[path];
-            return !image && typeof cached !== 'string' && (!cached || now - cached.checkedAt >= FOLDER_CACHE_MAX_AGE_MS);
+            return !image && shouldLookUpFolderCover(folderCovers[path], now);
         }
 
         function enqueueCover(path: string, name: string, artistFolder: string, entries: LibraryItem[]) {
@@ -403,7 +375,7 @@ export default function LibraryScreen() {
                 if (signal.aborted) return;
                 const lookup = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
                 const releaseId = await findFolderCover(album, artist, lookup);
-                if (!lookup.aborted) await saveFolderCover(libraryUrl, path, releaseId ?? {checkedAt: Date.now()});
+                if (!lookup.aborted) await saveFolderCover(path, releaseId ?? {checkedAt: Date.now()}, true);
             }).catch(() => {
                 // A failed lookup can be retried on the next visit.
             });
@@ -524,13 +496,12 @@ export default function LibraryScreen() {
     }
 
     function openCoverSearch(folderName: string) {
-        setCoverSearch({path: browsePath, url: libraryUrl, ...getAlbumSearch(items, folderName, currentArtistFolder)});
+        setCoverSearch({path: browsePath, ...getAlbumSearch(items, folderName, currentArtistFolder)});
     }
 
     async function saveCover(releaseId: string) {
         if (!coverSearch) return;
-        const {url, path} = coverSearch;
-        await saveFolderCover(url, path, releaseId);
+        await saveFolderCover(coverSearch.path, releaseId, false);
         setCoverSearch(null);
     }
 
@@ -605,7 +576,7 @@ export default function LibraryScreen() {
                         const contents = item.isDir ? folderContents[libraryUrl + item.path]?.contents : undefined;
                         const classification = contents === 'empty' ? 'Empty folder' : '';
                         const subtitle = classification || item.subtitle;
-                        const image = item.image || coverArtUrl(savedCovers?.[item.path]);
+                        const image = item.image || coverArtUrl(folderCovers[item.path]);
                         const playback = !selectingRoot && (isPlayableTrack(item) || contents === 'tracks')
                             ? getPlaybackTarget(item.path, item.name)
                             : undefined;

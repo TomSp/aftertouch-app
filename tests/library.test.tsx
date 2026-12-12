@@ -8,18 +8,22 @@ const mediaServersResponse = fs.readFileSync('test-data/list-media-servers.xml',
 const rootBrowseResponse = fs.readFileSync('test-data/library-root-browse.json', 'utf8');
 const musicBrowseResponse = fs.readFileSync('test-data/library-music-browse.json', 'utf8');
 const mockBack = jest.fn();
+let mockDeviceIp = '192.168.1.187';
+const sharedCoverKey = 'aftertouch.library.covers';
 const savedMusicState = JSON.stringify({path: '/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0&location=1&type=dir', breadcrumbs: [{path: '', name: 'TomsArcher'}, {path: '/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0', name: 'Music'}]});
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
     getItem: jest.fn().mockResolvedValue('http://azsound.home.spengler.berlin:8000'),
     setItem: jest.fn().mockResolvedValue(undefined),
     mergeItem: jest.fn().mockResolvedValue(undefined),
-    removeItem: jest.fn().mockResolvedValue(undefined)
+    removeItem: jest.fn().mockResolvedValue(undefined),
+    getAllKeys: jest.fn().mockResolvedValue([]),
+    multiGet: jest.fn().mockResolvedValue([])
 }));
 
 jest.mock('expo-router', () => ({
     Stack: {Screen: ({options}: {options?: {headerTitle?: () => React.ReactNode}}) => options?.headerTitle?.() ?? null},
-    useLocalSearchParams: () => ({ip_address: '192.168.1.187', name: 'EZ SoundTouch'}),
+    useLocalSearchParams: () => ({ip_address: mockDeviceIp, name: 'EZ SoundTouch'}),
     useRouter: () => ({back: mockBack})
 }));
 
@@ -34,9 +38,12 @@ function renderLibrary() {
 describe('LibraryScreen', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        mockDeviceIp = '192.168.1.187';
         jest.spyOn(console, 'info').mockImplementation(() => undefined);
         (AsyncStorage.getItem as jest.Mock).mockImplementation((key: string) => Promise.resolve(key.startsWith('aftertouch.library.state.') || key === 'aftertouch.library.root' ? null : 'http://azsound.home.spengler.berlin:8000'));
         jest.mocked(AsyncStorage.mergeItem).mockResolvedValue(undefined);
+        jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue([]);
+        jest.mocked(AsyncStorage.multiGet).mockResolvedValue([]);
         global.fetch = jest.fn().mockImplementation(async (uri: string, options?: RequestInit) => {
             if (options?.signal) throw new Error('No background response configured');
             return {
@@ -63,7 +70,7 @@ describe('LibraryScreen', () => {
             title: 'U218 Singles',
             query: 'artist:"U2" AND release:("18 Singles" OR "U218 Singles") AND format:CD'
         }
-    ])('searches for the $folder cover and restores it when reopened', async ({folder, releaseId, title, query}) => {
+    ])('searches for the $folder cover and restores it on a different device', async ({folder, releaseId, title, query}) => {
         const [artist, album] = folder.split('/');
         const path = JSON.parse(savedMusicState).path as string;
         const state = JSON.stringify({path, breadcrumbs: [
@@ -71,7 +78,6 @@ describe('LibraryScreen', () => {
             {path: '/browse?account=server%2F0', name: artist},
             {path: '/browse?account=server%2F0&location=artist&type=dir', name: album}
         ]});
-        const cacheKey = 'aftertouch.library.covers.http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library';
         const coverUrl = 'https://coverartarchive.org/release/' + releaseId + '/front-250';
         const searchResponse = {releases: [
             {id: '76df3287-6cda-33eb-8e9a-044b5e15ffdd', title: 'CD with missing artwork'},
@@ -80,13 +86,13 @@ describe('LibraryScreen', () => {
         ]};
         let savedCovers = JSON.stringify({[path]: {checkedAt: Date.now()}});
         jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
-            if (key === cacheKey) return savedCovers;
+            if (key === sharedCoverKey) return savedCovers;
             if (key.startsWith('aftertouch.library.state.')) return state;
             if (key === 'aftertouch.source') return 'http://azsound.home.spengler.berlin:8000';
             return null;
         });
         jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
-            if (key === cacheKey) savedCovers = value;
+            if (key === sharedCoverKey) savedCovers = value;
         });
         jest.mocked(global.fetch).mockImplementation(async (input, options) => {
             const url = String(input);
@@ -130,16 +136,45 @@ describe('LibraryScreen', () => {
         expect(screen.queryByLabelText('Front cover for The Reissue')).toBeNull();
         await fireEvent(cover, 'load');
         await fireEvent.press(screen.getByRole('button', {name: 'Use cover for ' + title}));
-        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(cacheKey, JSON.stringify({[path]: releaseId}));
+        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(sharedCoverKey, JSON.stringify({[path]: releaseId}));
         expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
         await screen.unmount();
 
+        mockDeviceIp = '192.168.1.188';
         const reopened = await renderLibrary();
         expect(await reopened.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
         await fireEvent.press(reopened.getByRole('button', {name: 'Back'}));
         expect(await reopened.findByLabelText('Cover art for Music')).toHaveProp('source', {uri: coverUrl});
         expect(within(reopened.getByLabelText('Browse Music')).queryByText('♪', {includeHiddenElements: true})).toBeNull();
         expect(reopened.getByLabelText('Play Music')).toBeEnabled();
+    });
+
+    it('imports covers and recent misses from previous device caches', async () => {
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        const otherPath = path.replace('location=1', 'location=2');
+        const releaseId = 'bd799a63-d408-4c9e-b0d9-20302a94d6a1';
+        const oldDeviceKey = sharedCoverKey + '.http://source/api/control/devices/192.168.1.187/library';
+        const secondDeviceKey = sharedCoverKey + '.http://source/api/control/devices/192.168.1.188/library';
+        const checkedAt = Date.now();
+        mockDeviceIp = '192.168.1.188';
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === 'aftertouch.library.state.' + mockDeviceIp) return savedMusicState;
+            return key === 'aftertouch.source' ? 'http://source' : null;
+        });
+        jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue([secondDeviceKey, 'aftertouch.source', oldDeviceKey]);
+        jest.mocked(AsyncStorage.multiGet).mockResolvedValue([
+            [oldDeviceKey, JSON.stringify({[path]: releaseId, [otherPath]: {checkedAt: checkedAt - 1000}})],
+            [secondDeviceKey, JSON.stringify({[path]: {checkedAt}, [otherPath]: {checkedAt}})]
+        ]);
+
+        const screen = await renderLibrary();
+        expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {
+            uri: 'https://coverartarchive.org/release/' + releaseId + '/front-250'
+        });
+        expect(AsyncStorage.multiGet).toHaveBeenCalledWith([oldDeviceKey, secondDeviceKey]);
+        expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+            sharedCoverKey, JSON.stringify({[path]: releaseId, [otherPath]: {checkedAt}})
+        );
     });
 
     it('sets the first available cover for a listed album and keeps server artwork', async () => {
@@ -187,9 +222,7 @@ describe('LibraryScreen', () => {
             'https://coverartarchive.org/release/52cdc6f2-5942-430b-aff9-4c3496e1f893/front-250', coverUrl
         ]);
         expect(requests.filter((url) => url.startsWith('https://musicbrainz.org/'))).toHaveLength(1);
-        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(
-            expect.stringContaining('aftertouch.library.covers.'), JSON.stringify({[albumPath]: releaseId})
-        );
+        expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(sharedCoverKey, JSON.stringify({[albumPath]: releaseId}));
     });
 
     it('caches a miss for 24 hours and retries after expiry without caching a request failure', async () => {
@@ -197,15 +230,14 @@ describe('LibraryScreen', () => {
         const hour = 60 * 60 * 1000;
         const firstSearchAt = Date.now();
         const now = jest.spyOn(Date, 'now').mockReturnValue(firstSearchAt);
-        const cacheKey = 'aftertouch.library.covers.http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library';
         let savedCovers: string | null = null;
         jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
-            if (key === cacheKey) return savedCovers;
+            if (key === sharedCoverKey) return savedCovers;
             if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
             return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
         });
         jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
-            if (key === cacheKey) savedCovers = value;
+            if (key === sharedCoverKey) savedCovers = value;
         });
         const busyResponse = 'MusicBrainz is busy. '.repeat(5);
         const searchResults = jest.fn()
@@ -228,6 +260,7 @@ describe('LibraryScreen', () => {
             await screen.unmount();
 
             now.mockReturnValue(firstSearchAt + 24 * hour - 1);
+            mockDeviceIp = '192.168.1.188';
             const reopened = await renderLibrary();
             expect(await reopened.findByRole('button', {name: 'Find cover art'})).toBeEnabled();
             expect(searchResults).toHaveBeenCalledTimes(1);
