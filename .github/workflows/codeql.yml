@@ -37,10 +37,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Android SDK Command-line Tools
+        if: matrix.language == 'java-kotlin'
+        uses: android-actions/setup-android@v4
+
       - name: Install Android SDK packages
         if: matrix.language == 'java-kotlin'
         run: |
-          sdkmanager --channel=3 \
+          sdkmanager --sdk_root="$ANDROID_HOME" --channel=3 \
             "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006"
 
       - uses: github/codeql-action/init@v4
