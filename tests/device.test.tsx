@@ -7,7 +7,10 @@ import {Platform} from 'react-native';
 import DeviceScreen from '../src/app/device';
 import {deviceViewports, renderOnDevice} from './deviceViewports';
 
-declare function measureDeviceLayout(tree: unknown, width: number): Promise<number>;
+declare function measureDeviceLayout(tree: unknown, width: number): Promise<{
+    height: number;
+    regions: Record<string, {top: number; width: number; height: number}>;
+}>;
 
 const nowPlayingXml = fs.readFileSync('test-data/now-playing.xml', 'utf8');
 const changedNowPlayingXml = '<nowPlaying deviceID="04A316EEB0B6" source="PLAYING"><playStatus>PLAY_STATE</playStatus><track>Changed track</track><artist>Changed artist</artist></nowPlaying>';
@@ -81,7 +84,7 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
         });
     });
 
-    it('fits all device controls with six presets and two metadata lines without scrolling', async () => {
+    it('fills the usable page with six presets and adjusts when the available height shrinks', async () => {
         const nowPlaying = '<nowPlaying source="STORED_MUSIC"><playStatus>PLAY_STATE</playStatus>'
             + '<track>A track with a long title that should fit on a single line</track>'
             + '<artist>An artist with a similarly long name</artist></nowPlaying>';
@@ -94,11 +97,34 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
         expect(screen.getByLabelText('Volume slider')).toBeTruthy();
         expect(screen.getByText('Power Off')).toBeTruthy();
 
-        const contentHeight = await measureDeviceLayout(screen.toJSON(), metrics.frame.width);
+        const {width} = metrics.frame;
+        const initial = await measureDeviceLayout(screen.toJSON(), width);
         const nativeToolbarHeight = 56;
         const availableHeight = metrics.frame.height - metrics.insets.top - nativeToolbarHeight;
-        expect(contentHeight).toBeGreaterThan(300);
-        expect(contentHeight).toBeLessThanOrEqual(availableHeight);
+        const reportLayout = async (id: string, layoutWidth: number, layoutHeight: number) => {
+            await fireEvent(screen.getByTestId(id), 'layout', {
+                nativeEvent: {layout: {x: 0, y: 0, width: layoutWidth, height: layoutHeight}}
+            });
+        };
+        for (const id of ['device-status', 'device-play-title', 'device-sources', 'device-volume', 'device-controls']) {
+            const region = initial.regions[id];
+            await reportLayout(id, region.width, region.height);
+        }
+        await reportLayout('device-controls-page', width, availableHeight);
+        const expanded = await measureDeviceLayout(screen.toJSON(), width);
+        expect(expanded.height).toBe(availableHeight);
+        expect(expanded.regions['preset-image-1'].width).toBeGreaterThan(initial.regions['preset-image-1'].width);
+        expect(expanded.regions['preset-image-1'].width).toBe(expanded.regions['preset-image-1'].height);
+        const status = expanded.regions['device-status'];
+        expect(expanded.regions['device-play-card'].top - status.top - status.height).toBeGreaterThan(10);
+        const controls = expanded.regions['device-controls'];
+        expect(availableHeight - controls.top - controls.height).toBe(12 + metrics.insets.bottom);
+
+        const shorterHeight = 620;
+        await reportLayout('device-controls-page', width, shorterHeight);
+        const shorter = await measureDeviceLayout(screen.toJSON(), width);
+        expect(shorter.height).toBe(shorterHeight);
+        expect(shorter.regions['preset-image-1'].width).toBeLessThan(expanded.regions['preset-image-1'].width);
     });
 
     it('reads now-playing and volume status from their dedicated APIs', async () => {

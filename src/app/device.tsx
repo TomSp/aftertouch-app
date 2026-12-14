@@ -329,10 +329,11 @@ export default function DeviceScreen() {
     let presetSize = DEFAULT_PRESET_SIZE;
     if (viewport && presetRows > 0) {
         const gridWidth = viewport.width - 2 * (PAGE_HORIZONTAL_PADDING + CARD_HORIZONTAL_PADDING);
-        const maxSize = Math.floor((gridWidth - (PRESET_COLUMNS - 1) * PRESET_GAP) / PRESET_COLUMNS);
+        const maxSize = Math.max(1, Math.floor((gridWidth - (PRESET_COLUMNS - 1) * PRESET_GAP) / PRESET_COLUMNS));
         presetSize = Math.min(presetSize, maxSize);
         if (fixedSections.every((section) => sectionHeights[section] !== undefined)) {
             const fixedHeight = fixedSections.reduce((sum, section) => sum + (sectionHeights[section] ?? 0), 0);
+            // The Play card has two gaps around the grid.
             const spacing = PAGE_TOP_PADDING + bottomPadding + outsidePlay.length * BOX_GAP
                 + 2 * (CARD_VERTICAL_PADDING + CARD_GAP) + (presetRows - 1) * PRESET_GAP;
             const heightPerPreset = Math.floor((viewport.height - fixedHeight - spacing) / presetRows);

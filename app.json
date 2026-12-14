@@ -51,6 +51,7 @@
         }
       ],
       "./plugins/withCleartextTraffic",
+      "./plugins/withFileSystemProvider",
       "expo-asset",
       "./plugins/withForcedVibration"
     ],

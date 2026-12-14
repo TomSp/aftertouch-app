@@ -41,9 +41,10 @@ function applyStyle(node, style) {
     if (style.columnGap != null) node.setGap(Gutter.Column, style.columnGap);
 }
 
-function buildTree(Yoga, element) {
+function buildTree(Yoga, element, identifiedNodes) {
     const node = Yoga.Node.create();
     const props = element.props ?? {};
+    if (props.testID) identifiedNodes.set(props.testID, node);
     const style = flattenStyle(props.style);
     applyStyle(node, style);
 
@@ -59,7 +60,9 @@ function buildTree(Yoga, element) {
         });
     } else {
         for (const child of element.children ?? []) {
-            if (typeof child === 'object' && child !== null) node.insertChild(buildTree(Yoga, child), node.getChildCount());
+            if (typeof child === 'object' && child !== null) {
+                node.insertChild(buildTree(Yoga, child, identifiedNodes), node.getChildCount());
+            }
         }
     }
     return node;
@@ -83,18 +86,35 @@ function bottomOfTree(node, parentTop = 0) {
     return bottom;
 }
 
+function absoluteTop(node) {
+    let top = 0;
+    for (let ancestor = node; ancestor; ancestor = ancestor.getParent()) {
+        top += ancestor.getComputedTop();
+    }
+    return top;
+}
+
 async function measureDeviceLayout(tree, width) {
     const Yoga = await (yoga ??= loadYoga());
     const page = findPage(Array.isArray(tree) ? tree : [tree]);
     if (!page?.children?.length) throw new Error('Device page content was not rendered.');
-    const content = page.props.contentContainerStyle
-        ? {props: {style: page.props.contentContainerStyle}, children: page.children}
-        : page.children[0];
-    const layout = buildTree(Yoga, content);
+    const [contentView] = page.children;
+    // The ScrollView mock exposes the content style on the scroll container.
+    const content = {
+        ...contentView,
+        props: {...contentView.props, style: page.props.contentContainerStyle ?? contentView.props?.style}
+    };
+    const identifiedNodes = new Map();
+    const layout = buildTree(Yoga, content, identifiedNodes);
     try {
         layout.setWidth(width);
         layout.calculateLayout(width, undefined, Direction.LTR);
-        return bottomOfTree(layout);
+        const regions = Object.fromEntries([...identifiedNodes].map(([id, node]) => [id, {
+            top: absoluteTop(node),
+            width: node.getComputedWidth(),
+            height: node.getComputedHeight()
+        }]));
+        return {height: bottomOfTree(layout), regions};
     } finally {
         layout.freeRecursive();
     }

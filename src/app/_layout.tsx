@@ -39,8 +39,8 @@ const styles = StyleSheet.create({
         marginRight: 12
     },
     headerIcon: {
-        width: 28,
-        height: 28,
+        width: 40,
+        height: 40,
         borderRadius: 6
     }
 });
