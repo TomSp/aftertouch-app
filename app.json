@@ -52,6 +52,7 @@
       ],
       "./plugins/withCleartextTraffic",
       "./plugins/withFileSystemProvider",
+      "./plugins/withLogBoxWebViewDefaults",
       "expo-asset",
       "./plugins/withForcedVibration"
     ],

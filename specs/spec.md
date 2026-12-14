@@ -197,4 +197,5 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 - Splash screen uses `expo-splash-screen`
 - The Android prebuild registers the native vibration module through React Native's `BaseReactPackage` and uses the two-argument `DefaultReactActivityDelegate` constructor. The vibration module uses `VibrationAttributes` on Android 13 and later and keeps the alarm-usage compatibility call for Android 8 through 12L.
 - When the installed Expo FileSystem manifest carries the obsolete authorities replacement rule, Android prebuild keeps Expo's provider configuration and replaces the rule through the app manifest. The provider authority continues to follow the build's application ID.
+- Android prebuild removes Expo LogBox's explicit app-wide WebView debugging opt-in. The LogBox overlay continues to use the platform's WebView debugging defaults.
 - If native module Kotlin compilation breaks after dependency updates, refresh compatibility with `npx expo install react-native-safe-area-context react-native-screens`.
