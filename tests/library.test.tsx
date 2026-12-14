@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {act, fireEvent, render, waitFor, within} from '@testing-library/react-native';
+import {File, type PickSingleFileOptions, type PickSingleFileResult} from 'expo-file-system';
+import {fetch as fetchWithoutRedirect} from 'expo/fetch';
+import {clearSharedPayloads, getSharedPayloads} from 'expo-sharing';
+import {Alert, Image, Linking, Platform} from 'react-native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
+import {redirectSystemPath} from '../src/app/+native-intent';
 import LibraryScreen from '../src/app/library';
 
 const mediaServersResponse = fs.readFileSync('test-data/list-media-servers.xml', 'utf8');
@@ -9,7 +14,10 @@ const rootBrowseResponse = fs.readFileSync('test-data/library-root-browse.json',
 const musicBrowseResponse = fs.readFileSync('test-data/library-music-browse.json', 'utf8');
 const mockBack = jest.fn();
 let mockDeviceIp = '192.168.1.187';
+let mockSharedCoverId: string | undefined;
 const sharedCoverKey = 'aftertouch.library.covers';
+const amazonTargetKey = 'aftertouch.library.amazonCoverTarget';
+const mockCoverFiles = new Set<string>();
 const savedMusicState = JSON.stringify({path: '/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0&location=1&type=dir', breadcrumbs: [{path: '', name: 'TomsArcher'}, {path: '/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0', name: 'Music'}]});
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
@@ -21,9 +29,21 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
     multiGet: jest.fn().mockResolvedValue([])
 }));
 
+jest.mock('expo-file-system', () => ({
+    Paths: {document: {uri: 'file:///documents'}},
+    Directory: jest.fn((parent, name) => ({uri: parent.uri + '/' + name, create: jest.fn()})),
+    File: Object.assign(jest.fn((parent, ...segments) => {
+        const uri = [parent.uri, ...segments].join('/');
+        return {uri, get exists() { return mockCoverFiles.has(uri); }, delete: () => mockCoverFiles.delete(uri)};
+    }), {pickFileAsync: jest.fn()})
+}));
+
+jest.mock('expo/fetch', () => ({fetch: jest.fn()}));
+jest.mock('expo-sharing', () => ({clearSharedPayloads: jest.fn(), getSharedPayloads: jest.fn()}));
+
 jest.mock('expo-router', () => ({
     Stack: {Screen: ({options}: {options?: {headerTitle?: () => React.ReactNode}}) => options?.headerTitle?.() ?? null},
-    useLocalSearchParams: () => ({ip_address: mockDeviceIp, name: 'EZ SoundTouch'}),
+    useLocalSearchParams: () => ({ip_address: mockDeviceIp, name: 'EZ SoundTouch', shared_cover: mockSharedCoverId}),
     useRouter: () => ({back: mockBack})
 }));
 
@@ -39,6 +59,9 @@ describe('LibraryScreen', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockDeviceIp = '192.168.1.187';
+        mockSharedCoverId = undefined;
+        mockCoverFiles.clear();
+        jest.mocked(getSharedPayloads).mockReturnValue([]);
         jest.spyOn(console, 'info').mockImplementation(() => undefined);
         (AsyncStorage.getItem as jest.Mock).mockImplementation((key: string) => Promise.resolve(key.startsWith('aftertouch.library.state.') || key === 'aftertouch.library.root' ? null : 'http://azsound.home.spengler.berlin:8000'));
         jest.mocked(AsyncStorage.mergeItem).mockResolvedValue(undefined);
@@ -62,15 +85,17 @@ describe('LibraryScreen', () => {
             folder: 'Abba/Gold - Greatest Hits',
             releaseId: 'bd799a63-d408-4c9e-b0d9-20302a94d6a1',
             title: 'Gold: Greatest Hits',
-            query: 'artist:"Abba" AND release:"Gold Greatest Hits" AND format:CD'
+            query: 'artist:"Abba" AND release:"Gold Greatest Hits" AND format:CD',
+            amazonKeywords: 'Abba Gold Greatest Hits Audio-CD'
         },
         {
             folder: 'U2/18 Singles',
             releaseId: '9a82631a-6fd9-4159-8b3c-505cfb20fb65',
             title: 'U218 Singles',
-            query: 'artist:"U2" AND release:("18 Singles" OR "U218 Singles") AND format:CD'
+            query: 'artist:"U2" AND release:("18 Singles" OR "U218 Singles") AND format:CD',
+            amazonKeywords: 'U2 18 Singles Audio-CD'
         }
-    ])('searches for the $folder cover and restores it on a different device', async ({folder, releaseId, title, query}) => {
+    ])('searches for the $folder cover and restores it on a different device', async ({folder, releaseId, title, query, amazonKeywords}) => {
         const [artist, album] = folder.split('/');
         const path = JSON.parse(savedMusicState).path as string;
         const state = JSON.stringify({path, breadcrumbs: [
@@ -116,6 +141,16 @@ describe('LibraryScreen', () => {
         expect(jest.mocked(global.fetch).mock.calls.some(([url]) => String(url).startsWith('https://musicbrainz.org/'))).toBe(false);
         expect(screen.getByRole('button', {name: 'Search MusicBrainz'})).toBeEnabled();
         await fireEvent.changeText(screen.getByLabelText('Album title'), album);
+        const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        try {
+            await fireEvent.press(screen.getByRole('button', {name: 'Search Amazon.de for Audio CDs'}));
+            const amazonUrl = new URL(openURL.mock.calls[0][0]);
+            expect(amazonUrl.origin + amazonUrl.pathname).toBe('https://www.amazon.de/s');
+            expect(amazonUrl.searchParams.get('i')).toBe('popular');
+            expect(amazonUrl.searchParams.get('k')).toBe(amazonKeywords);
+        } finally {
+            openURL.mockRestore();
+        }
         await fireEvent.press(screen.getByRole('button', {name: 'Search MusicBrainz'}));
 
         const missingCover = await screen.findByLabelText('Front cover for CD with missing artwork', {}, {timeout: 3000});
@@ -147,6 +182,258 @@ describe('LibraryScreen', () => {
         expect(await reopened.findByLabelText('Cover art for Music')).toHaveProp('source', {uri: coverUrl});
         expect(within(reopened.getByLabelText('Browse Music')).queryByText('♪', {includeHiddenElements: true})).toBeNull();
         expect(reopened.getByLabelText('Play Music')).toBeEnabled();
+    });
+
+    it.each(['product', 'short'])('finds and saves the CD cover from an Amazon %s link', async (kind) => {
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        const asin = 'B000JJRINY';
+        const product = 'https://www.amazon.de/U218-Singles/dp/' + asin + '?tag=example';
+        const short = 'https://amzn.eu/d/ExampleCode';
+        const coverUrl = 'https://m.media-amazon.com/images/I/U2-example.jpg';
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === sharedCoverKey) return JSON.stringify({[path]: {checkedAt: Date.now()}});
+            if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
+            return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+        });
+        if (kind === 'short') {
+            jest.mocked(fetchWithoutRedirect)
+                .mockResolvedValueOnce({
+                    status: 302, headers: new Headers({location: 'https://example.com/dp/' + asin})
+                } as Awaited<ReturnType<typeof fetchWithoutRedirect>>)
+                .mockResolvedValueOnce({
+                    status: 302, headers: new Headers({location: product})
+                } as Awaited<ReturnType<typeof fetchWithoutRedirect>>);
+        }
+        const html = '<meta property="og:image" content="https://m.media-amazon.com.example.com/images/I/fake.jpg">'
+            + '<meta content="' + coverUrl + '" property="og:image">';
+        jest.mocked(fetchWithoutRedirect).mockResolvedValueOnce(new Response(html) as Awaited<ReturnType<typeof fetchWithoutRedirect>>);
+
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+        await fireEvent.changeText(screen.getByLabelText('Album title'), 'U218 Singles');
+        await fireEvent.press(screen.getByRole('button', {name: 'Use Amazon share link'}));
+        await fireEvent.changeText(screen.getByLabelText('Amazon share link'), 'U218 Singles\n' + (kind === 'short' ? short + '?tag=example' : product));
+        const findCover = screen.getByRole('button', {name: 'Find cover from link'});
+        await fireEvent.press(findCover);
+        if (kind === 'short') {
+            expect(await screen.findByText('Unable to open the short link. Paste the full Amazon.de product link.')).toBeTruthy();
+            expect(fetchWithoutRedirect).toHaveBeenCalledTimes(1);
+            await fireEvent.press(findCover);
+            expect(fetchWithoutRedirect).toHaveBeenNthCalledWith(2, short, expect.objectContaining({
+                method: 'GET', redirect: 'manual', credentials: 'omit'
+            }));
+        }
+
+        const cover = await screen.findByLabelText('Front cover for U218 Singles', {}, {timeout: 3000});
+        expect(cover).toHaveProp('source', {uri: coverUrl});
+        expect(fetchWithoutRedirect).toHaveBeenLastCalledWith('https://www.amazon.de/dp/' + asin, expect.objectContaining({
+            method: 'GET', redirect: 'manual', credentials: 'omit'
+        }));
+        expect(jest.mocked(global.fetch).mock.calls.some(([url]) => String(url).startsWith('https://musicbrainz.org/'))).toBe(false);
+        await fireEvent(cover, 'load');
+        await fireEvent.press(screen.getByRole('button', {name: 'Use cover for U218 Singles'}));
+        expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
+    });
+
+    it('keeps the picker open on cancellation and saves a chosen image for other playback devices', async () => {
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        let savedCovers = JSON.stringify({[path]: {checkedAt: Date.now()}});
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === sharedCoverKey) return savedCovers;
+            if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
+            return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+        });
+        jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
+            if (key === sharedCoverKey) savedCovers = value;
+        });
+        const pickFile = File.pickFileAsync as unknown as jest.MockedFunction<(options: PickSingleFileOptions) => Promise<PickSingleFileResult>>;
+        const copy = jest.fn(async (file: File) => { mockCoverFiles.add(file.uri); });
+        pickFile.mockResolvedValueOnce({canceled: true, result: null})
+            .mockResolvedValueOnce({canceled: false, result: {copy} as unknown as File});
+        const getSize = jest.spyOn(Image, 'getSize').mockImplementation(async () => ({width: 500, height: 500}));
+
+        try {
+            const screen = await renderLibrary();
+            await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+            const album = screen.getByLabelText('Album title').props.value;
+            const chooseImage = screen.getByRole('button', {name: 'Choose image from device'});
+            await fireEvent.press(chooseImage);
+            expect(chooseImage).toBeEnabled();
+            expect(copy).not.toHaveBeenCalled();
+            expect(AsyncStorage.mergeItem).not.toHaveBeenCalledWith(sharedCoverKey, expect.any(String));
+
+            await fireEvent.press(chooseImage);
+            const uri = copy.mock.calls[0][0].uri;
+            expect(pickFile).toHaveBeenLastCalledWith({mimeTypes: 'image/*'});
+            expect(uri).toMatch(/^file:\/\/\/documents\/library-covers\//);
+            expect(getSize).toHaveBeenCalledWith(uri);
+            const preview = await screen.findByLabelText('Front cover for ' + album);
+            expect(preview).toHaveProp('source', {uri});
+            expect(AsyncStorage.mergeItem).not.toHaveBeenCalledWith(sharedCoverKey, expect.any(String));
+            await fireEvent(preview, 'load');
+            await fireEvent.press(screen.getByRole('button', {name: 'Use cover for ' + album}));
+            expect(savedCovers).toBe(JSON.stringify({[path]: 'local:' + uri.split('/').at(-1)}));
+            expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {uri});
+            await screen.unmount();
+
+            mockDeviceIp = '192.168.1.188';
+            const reopened = await renderLibrary();
+            expect(await reopened.findByLabelText('Folder cover art')).toHaveProp('source', {uri});
+            expect(jest.mocked(global.fetch).mock.calls.some(([url]) => String(url).startsWith('https://musicbrainz.org/'))).toBe(false);
+        } finally {
+            getSize.mockRestore();
+        }
+    });
+
+    it.each([200, 503])('previews and saves the Amazon cover for Alle meine Weihnachtslieder after an initial HTTP %i with no cover', async (firstStatus) => {
+        const album = 'Alle meine Weihnachtslieder';
+        const short = 'https://amzn.eu/d/0aaAZhyD';
+        const product = 'https://www.amazon.de/dp/B08WTZR96Z';
+        const redirectedPath = '/Alle-meine-Weihnachtslieder/dp/B08WTZR96Z';
+        const redirectedProduct = 'https://www.amazon.de' + redirectedPath;
+        const coverUrl = 'https://m.media-amazon.com/images/I/71FL-G2diRL._SL1092_.jpg';
+        const thumbnail = 'https://m.media-amazon.com/images/I/51yCk+EtFVL._SX342_SY445_ML2_.jpg';
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        let savedCovers = JSON.stringify({[path]: {checkedAt: Date.now()}});
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === sharedCoverKey) return savedCovers;
+            if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
+            return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+        });
+        jest.mocked(AsyncStorage.mergeItem).mockImplementation(async (key, value) => {
+            if (key === sharedCoverKey) savedCovers = value;
+        });
+        const html = '<img id="landingImage" src="' + thumbnail + '" data-old-hires="' + coverUrl + '">';
+        jest.mocked(fetchWithoutRedirect)
+            .mockResolvedValueOnce(new Response(null, {
+                status: 301, headers: {location: product + '?bestFormat=true'}
+            }) as Awaited<ReturnType<typeof fetchWithoutRedirect>>)
+            .mockResolvedValueOnce(new Response(null, {
+                status: 301, headers: {location: redirectedPath}
+            }) as Awaited<ReturnType<typeof fetchWithoutRedirect>>)
+            .mockResolvedValueOnce(new Response('<html></html>', {
+                status: firstStatus
+            }) as Awaited<ReturnType<typeof fetchWithoutRedirect>>)
+            .mockResolvedValueOnce(new Response(html) as Awaited<ReturnType<typeof fetchWithoutRedirect>>);
+
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+        await fireEvent.changeText(screen.getByLabelText('Album title'), album);
+        await fireEvent.press(screen.getByRole('button', {name: 'Use Amazon share link'}));
+        await fireEvent.changeText(screen.getByLabelText('Amazon share link'), short);
+        await fireEvent.press(screen.getByRole('button', {name: 'Find cover from link'}));
+        const preview = await screen.findByLabelText('Front cover for ' + album);
+        expect(preview).toHaveProp('source', {uri: coverUrl});
+        expect(fetchWithoutRedirect).toHaveBeenNthCalledWith(1, short, expect.objectContaining({method: 'GET', redirect: 'manual'}));
+        expect(fetchWithoutRedirect).toHaveBeenNthCalledWith(2, product, expect.objectContaining({method: 'GET', redirect: 'manual'}));
+        expect(fetchWithoutRedirect).toHaveBeenNthCalledWith(3, redirectedProduct, expect.objectContaining({method: 'GET', redirect: 'manual'}));
+        expect(fetchWithoutRedirect).toHaveBeenNthCalledWith(4, redirectedProduct, expect.objectContaining({method: 'GET', redirect: 'manual'}));
+        expect(jest.mocked(global.fetch).mock.calls.some(([url]) => String(url).startsWith('https://musicbrainz.org/'))).toBe(false);
+        expect(AsyncStorage.mergeItem).not.toHaveBeenCalledWith(sharedCoverKey, expect.any(String));
+        await fireEvent(preview, 'load');
+        await fireEvent.press(screen.getByRole('button', {name: 'Use cover for ' + album}));
+        expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
+        await screen.unmount();
+        mockDeviceIp = '192.168.1.188';
+        const reopened = await renderLibrary();
+        expect(await reopened.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
+    });
+
+    it.each(['running', 'restarted', 'remounted during lookup'])('automatically previews an Android Amazon share when the app is %s', async (appState) => {
+        const platform = jest.replaceProperty(Platform, 'OS', 'android');
+        const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        const album = 'Alle meine Weihnachtslieder';
+        const short = 'https://amzn.eu/d/0aaAZhyD';
+        const product = 'https://www.amazon.de/dp/B08WTZR96Z';
+        const coverUrl = 'https://m.media-amazon.com/images/I/71FL-G2diRL._SL1092_.jpg';
+        let target: string | null = null;
+        const setItem = jest.mocked(AsyncStorage.setItem);
+
+        try {
+            setItem.mockImplementation(async (key, value) => {
+                if (key === amazonTargetKey) target = value;
+            });
+            jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+                if (key === amazonTargetKey) return target;
+                if (key === sharedCoverKey) return JSON.stringify({[path]: {checkedAt: Date.now()}});
+                if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
+                return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+            });
+            jest.mocked(getSharedPayloads).mockReturnValueOnce([{shareType: 'text', value: album + '\n' + short}]);
+            if (appState === 'remounted during lookup') {
+                jest.mocked(fetchWithoutRedirect).mockImplementationOnce(async (_url, options) => {
+                    return new Promise((_resolve, reject) => {
+                        options?.signal?.addEventListener('abort', () => reject(new Error('Activity closed')), {once: true});
+                    });
+                });
+            }
+            jest.mocked(fetchWithoutRedirect)
+                .mockResolvedValueOnce(new Response(null, {
+                    status: 301, headers: {location: product}
+                }) as Awaited<ReturnType<typeof fetchWithoutRedirect>>)
+                .mockResolvedValueOnce(new Response('<img id="landingImage" src="' + coverUrl + '">') as Awaited<ReturnType<typeof fetchWithoutRedirect>>);
+
+            let screen = await renderLibrary();
+            await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
+            await fireEvent.changeText(screen.getByLabelText('Album title'), album);
+            await fireEvent.press(screen.getByRole('button', {name: 'Search Amazon.de for Audio CDs'}));
+            expect(openURL).toHaveBeenCalledWith(expect.stringContaining('Alle+meine+Weihnachtslieder+Audio-CD'));
+            expect(JSON.parse(target ?? '{}')).toMatchObject({deviceId: mockDeviceIp, album, path});
+
+            if (appState !== 'restarted') {
+                await act(async () => {
+                    expect(await redirectSystemPath({path: 'aftertouch://expo-sharing', initial: false})).toBeNull();
+                });
+            }
+            if (appState !== 'running') {
+                if (appState === 'remounted during lookup') {
+                    expect(await screen.findByLabelText('Searching for cover art')).toBeTruthy();
+                    expect(JSON.parse(target ?? '{}')).toMatchObject({pendingLink: short});
+                }
+                await screen.unmount();
+                const url = await redirectSystemPath({
+                    path: appState === 'restarted' ? 'aftertouch://expo-sharing' : 'aftertouch:///',
+                    initial: true
+                });
+                const route = new URL(url ?? '', 'aftertouch://app');
+                expect(route.pathname).toBe('/library');
+                expect(route.searchParams.get('ip_address')).toBe(mockDeviceIp);
+                mockSharedCoverId = route.searchParams.get('shared_cover') ?? undefined;
+                screen = await renderLibrary();
+            }
+
+            expect(clearSharedPayloads).toHaveBeenCalledTimes(1);
+            const preview = await screen.findByLabelText('Front cover for ' + album);
+            expect(preview).toHaveProp('source', {uri: coverUrl});
+            expect(screen.getByLabelText('Amazon share link')).toHaveProp('value', short);
+            expect(AsyncStorage.mergeItem).not.toHaveBeenCalledWith(sharedCoverKey, expect.any(String));
+            await fireEvent(preview, 'load');
+            await fireEvent.press(screen.getByRole('button', {name: 'Use cover for ' + album}));
+            expect(await screen.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
+            expect(AsyncStorage.mergeItem).toHaveBeenCalledWith(sharedCoverKey, JSON.stringify({[path]: 'amazon:' + coverUrl}));
+            expect(AsyncStorage.removeItem).toHaveBeenCalledWith(amazonTargetKey);
+            await screen.unmount();
+        } finally {
+            setItem.mockResolvedValue(undefined);
+            openURL.mockRestore();
+            platform.restore();
+        }
+    });
+
+    it('ignores a shared URL outside Amazon before looking up a cover', async () => {
+        const platform = jest.replaceProperty(Platform, 'OS', 'android');
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        jest.mocked(getSharedPayloads).mockReturnValueOnce([{shareType: 'url', value: 'https://amazon.de.example.com/dp/B08WTZR96Z'}]);
+        try {
+            expect(await redirectSystemPath({path: 'aftertouch://expo-sharing', initial: false})).toBeNull();
+            expect(clearSharedPayloads).toHaveBeenCalledTimes(1);
+            expect(AsyncStorage.getItem).not.toHaveBeenCalled();
+            expect(fetchWithoutRedirect).not.toHaveBeenCalled();
+        } finally {
+            alert.mockRestore();
+            platform.restore();
+        }
     });
 
     it('imports covers and recent misses from previous device caches', async () => {

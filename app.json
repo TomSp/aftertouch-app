@@ -27,6 +27,17 @@
         }
       ],
       "expo-router",
+      "./plugins/withReactActivityDelegate",
+      "./plugins/withAmazonShareActivity",
+      [
+        "expo-sharing",
+        {
+          "android": {
+            "enabled": true,
+            "singleShareMimeTypes": ["text/plain"]
+          }
+        }
+      ],
       [
         "expo-build-properties",
         {

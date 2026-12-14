@@ -19,7 +19,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 
 class ForcedVibrationModule(private val reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
-  override fun getName(): String = "ForcedVibration"
+  override fun getName(): String = NAME
 
   @ReactMethod
   fun vibrate(durationMs: Double) {
@@ -63,6 +63,8 @@ class ForcedVibrationModule(private val reactContext: ReactApplicationContext) :
         .setUsage(AudioAttributes.USAGE_ALARM)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
+      // Android 8–12L uses AudioAttributes to specify the vibration's alarm usage.
+      @Suppress("DEPRECATION")
       vibrator.vibrate(effect, attributes)
       return
     }
@@ -70,23 +72,37 @@ class ForcedVibrationModule(private val reactContext: ReactApplicationContext) :
     @Suppress("DEPRECATION")
     vibrator.vibrate(duration)
   }
+
+  companion object {
+    const val NAME = "ForcedVibration"
+  }
 }
 `;
 
 const packageSource = `package ${PACKAGE_NAME}
 
-import com.facebook.react.ReactPackage
+import com.facebook.react.BaseReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.uimanager.ViewManager
+import com.facebook.react.module.model.ReactModuleInfo
+import com.facebook.react.module.model.ReactModuleInfoProvider
 
-class ForcedVibrationPackage : ReactPackage {
-  override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-    return listOf(ForcedVibrationModule(reactContext))
+class ForcedVibrationPackage : BaseReactPackage() {
+  override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? {
+    return if (name == ForcedVibrationModule.NAME) ForcedVibrationModule(reactContext) else null
   }
 
-  override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {
-    return emptyList()
+  override fun getReactModuleInfoProvider(): ReactModuleInfoProvider = ReactModuleInfoProvider {
+    mapOf(
+      ForcedVibrationModule.NAME to ReactModuleInfo(
+        name = ForcedVibrationModule.NAME,
+        className = ForcedVibrationModule::class.java.name,
+        canOverrideExistingModule = false,
+        needsEagerInit = false,
+        isCxxModule = false,
+        isTurboModule = false
+      )
+    )
   }
 }
 `;

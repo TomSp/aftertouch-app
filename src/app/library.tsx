@@ -1,11 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Stack, useLocalSearchParams, useRouter} from 'expo-router';
 import {useEffect, useEffectEvent, useState} from 'react';
-import {ActivityIndicator, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import CoverArtPicker from '../CoverArtPicker';
-import {cleanCoverSearchText, coverArtUrl, findFolderCover} from '../coverArt';
-import {restoreFolderCovers, shouldLookUpFolderCover, storeFolderCover, type FolderCover} from '../libraryCovers';
+import {forgetAmazonCoverTarget, rememberAmazonCoverTarget, restoreAmazonCoverTarget, subscribeToAmazonCoverShares, type AmazonCoverShare} from '../amazonCoverShare';
+import {cleanCoverSearchText, findFolderCover} from '../coverArt';
+import {folderCoverUri, restoreFolderCovers, shouldLookUpFolderCover, storeFolderCover, type FolderCover} from '../libraryCovers';
 import {LIBRARY_STATE_KEY_PREFIX} from '../libraryState';
 
 type LibraryItem = {
@@ -36,6 +37,7 @@ type PlaybackTarget = {
 
 type FolderContents = 'tracks' | 'empty' | 'other';
 type FolderClassification = {contents: FolderContents; checkedAt: number};
+type CoverSearch = {path: string; album: string; artist: string; amazonShare?: AmazonCoverShare};
 
 type LibraryResponse = {
     success?: boolean;
@@ -250,8 +252,14 @@ async function requestText(uri: string, options?: RequestInit) {
 export default function LibraryScreen() {
     const insets = useSafeAreaInsets();
     const router = useRouter();
-    const {ip_address, name, select_root} = useLocalSearchParams<{ip_address?: string | string[]; name?: string | string[]; select_root?: string | string[]}>();
+    const {ip_address, name, select_root, shared_cover} = useLocalSearchParams<{
+        ip_address?: string | string[];
+        name?: string | string[];
+        select_root?: string | string[];
+        shared_cover?: string | string[];
+    }>();
     const ipAddress = parameter(ip_address);
+    const sharedCoverId = parameter(shared_cover);
     const selectingRoot = parameter(select_root) === 'true';
     const deviceName = parameter(name) || ipAddress || 'Device';
     const [sourceBaseUri, setSourceBaseUri] = useState('');
@@ -267,7 +275,7 @@ export default function LibraryScreen() {
         : items;
     const [folderContents, setFolderContents] = useState<Record<string, FolderClassification | undefined>>({});
     const [folderCovers, setFolderCovers] = useState<Record<string, FolderCover>>({});
-    const [coverSearch, setCoverSearch] = useState<{path: string; album: string; artist: string} | null>(null);
+    const [coverSearch, setCoverSearch] = useState<CoverSearch | null>(null);
     const [breadcrumbs, setBreadcrumbs] = useState<LibraryBreadcrumb[]>([]);
     const [browsePath, setBrowsePath] = useState('');
     const [configuredRoot, setConfiguredRoot] = useState<{path: string; name: string; image?: string}>({path: '', name: 'Library'});
@@ -275,7 +283,7 @@ export default function LibraryScreen() {
     const [error, setError] = useState<string | null>(null);
     const parentFolder = breadcrumbs.at(-1);
     const providedFolderImage = (parentFolder ?? configuredRoot).image;
-    const folderImage = providedFolderImage || coverArtUrl(folderCovers[browsePath]);
+    const folderImage = providedFolderImage || folderCoverUri(folderCovers[browsePath]);
     const currentFolderName = parentFolder?.name ?? configuredRoot.name;
     const folderPlayback = !selectingRoot && folderContents[libraryUrl + browsePath]?.contents === 'tracks'
         ? getPlaybackTarget(browsePath, currentFolderName)
@@ -284,6 +292,29 @@ export default function LibraryScreen() {
     const previousPath = parentFolder?.path;
     const currentArtistFolder = previousFolder?.path ? previousFolder.name
         : previousPath && previousPath === configuredRoot.path ? configuredRoot.name : '';
+
+    const receiveAmazonCoverShare = useEffectEvent((share: AmazonCoverShare) => {
+        if (share.target.deviceId !== ipAddress || coverSearch?.path !== share.target.path) return false;
+        setCoverSearch({...coverSearch, amazonShare: share});
+        return true;
+    });
+
+    useEffect(() => {
+        if (Platform.OS !== 'android' || selectingRoot) return;
+        let mounted = true;
+        if (sharedCoverId) {
+            void restoreAmazonCoverTarget().then((target) => {
+                if (!mounted || !target?.pendingLink || target.deviceId !== ipAddress) return;
+                const {path, album, artist, pendingLink} = target;
+                setCoverSearch({path, album, artist, amazonShare: {target, link: pendingLink}});
+            }).catch(() => undefined);
+        }
+        const unsubscribe = subscribeToAmazonCoverShares((incoming) => receiveAmazonCoverShare(incoming));
+        return () => {
+            mounted = false;
+            unsubscribe();
+        };
+    }, [ipAddress, selectingRoot, sharedCoverId]);
 
     useEffect(() => {
         let mounted = true;
@@ -499,10 +530,21 @@ export default function LibraryScreen() {
         setCoverSearch({path: browsePath, ...getAlbumSearch(items, folderName, currentArtistFolder)});
     }
 
-    async function saveCover(releaseId: string) {
-        if (!coverSearch) return;
-        await saveFolderCover(coverSearch.path, releaseId, false);
+    async function prepareAmazonSearch(album: string, artist: string) {
+        if (Platform.OS === 'android' && coverSearch) {
+            await rememberAmazonCoverTarget({deviceId: ipAddress, deviceName, path: coverSearch.path, album, artist});
+        }
+    }
+
+    function closeCoverSearch() {
+        if (Platform.OS === 'android') void forgetAmazonCoverTarget().catch(() => undefined);
         setCoverSearch(null);
+    }
+
+    async function saveCover(cover: string) {
+        if (!coverSearch) return;
+        await saveFolderCover(coverSearch.path, cover, false);
+        closeCoverSearch();
     }
 
     return (
@@ -576,7 +618,7 @@ export default function LibraryScreen() {
                         const contents = item.isDir ? folderContents[libraryUrl + item.path]?.contents : undefined;
                         const classification = contents === 'empty' ? 'Empty folder' : '';
                         const subtitle = classification || item.subtitle;
-                        const image = item.image || coverArtUrl(folderCovers[item.path]);
+                        const image = item.image || folderCoverUri(folderCovers[item.path]);
                         const playback = !selectingRoot && (isPlayableTrack(item) || contents === 'tracks')
                             ? getPlaybackTarget(item.path, item.name)
                             : undefined;
@@ -636,8 +678,9 @@ export default function LibraryScreen() {
                 ) : null}
             </View>
             {coverSearch ? (
-                <CoverArtPicker initialAlbum={coverSearch.album} initialArtist={coverSearch.artist}
-                                onClose={() => setCoverSearch(null)} onSelect={saveCover}/>
+                <CoverArtPicker key={coverSearch.path} initialAlbum={coverSearch.album} initialArtist={coverSearch.artist}
+                                sharedAmazonLink={coverSearch.amazonShare} onOpenAmazon={prepareAmazonSearch}
+                                onClose={closeCoverSearch} onSelect={saveCover}/>
             ) : null}
         </>
     );
