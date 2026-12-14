@@ -191,6 +191,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 - Mirror helper: `./scripts/mirror-android-sdk.sh`
 - Native Android project is generated with `npx expo prebuild --platform android`
 - The GitHub Actions CodeQL workflow scans JavaScript and TypeScript without a build and generates and compiles Android with Temurin JDK 17 installed by `actions/setup-java@v5` for Java and Kotlin analysis. It uses GitHub's Advanced setup and runs on pushes and pull requests targeting `master`, or when triggered manually.
+- The CodeQL checkout and Node setup steps use the Node.js 24 action runtime.
 - Run `npm run build:release` to build both the release APK and Android App Bundle (AAB) in `build/artifacts/`.
 - Publish a GitHub release with `npm run release:github`. The worktree must be clean and `gh` must be authenticated. The script builds both artifacts, proposes Markdown release notes from commit messages since the latest local `v*` tag, creates and pushes tag `vX.Y.Z`, creates the GitHub release with both artifacts and the proposed notes, increments the patch version in `package.json`, `app.json`, and `package-lock.json`, commits the version bump, and pushes it to the current branch. The proposed notes are opened for editing before the tag is created; an empty file aborts the release. `RELEASE_EDITOR` selects the editor and `RELEASE_NOTES` changes the initial text.
 - Splash screen uses `expo-splash-screen`
