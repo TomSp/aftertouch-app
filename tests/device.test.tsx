@@ -1,10 +1,13 @@
+/** @jest-environment ./tests/deviceLayoutEnvironment.js */
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
-import {fireEvent, render, waitFor} from '@testing-library/react-native';
+import {fireEvent, waitFor} from '@testing-library/react-native';
 import {Platform} from 'react-native';
-import {SafeAreaProvider} from 'react-native-safe-area-context';
 import DeviceScreen from '../src/app/device';
+import {deviceViewports, renderOnDevice} from './deviceViewports';
+
+declare function measureDeviceLayout(tree: unknown, width: number): Promise<number>;
 
 const nowPlayingXml = fs.readFileSync('test-data/now-playing.xml', 'utf8');
 const changedNowPlayingXml = '<nowPlaying deviceID="04A316EEB0B6" source="PLAYING"><playStatus>PLAY_STATE</playStatus><track>Changed track</track><artist>Changed artist</artist></nowPlaying>';
@@ -41,19 +44,12 @@ jest.mock('expo-router', () => ({
     useLocalSearchParams: () => ({ip_address: '192.168.1.187', name: 'EZ SoundTouch'})
 }));
 
-function renderDevice() {
-    return render(
-        <SafeAreaProvider initialMetrics={{frame: {x: 0, y: 0, width: 320, height: 640}, insets: {top: 0, right: 0, bottom: 0, left: 0}}}>
-            <DeviceScreen/>
-        </SafeAreaProvider>
-    );
-}
-
 function response(text: string) {
     return {ok: true, text: async () => text};
 }
 
-describe('DeviceScreen API interactions', () => {
+describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metrics}) => {
+    const renderDevice = () => renderOnDevice(<DeviceScreen/>, metrics);
     let nowPlayingRequestCount = 0;
 
     beforeEach(() => {
@@ -83,6 +79,26 @@ describe('DeviceScreen API interactions', () => {
             }
             return Promise.reject(new Error('Unexpected request: ' + uri));
         });
+    });
+
+    it('fits all device controls with six presets and two metadata lines without scrolling', async () => {
+        const nowPlaying = '<nowPlaying source="STORED_MUSIC"><playStatus>PLAY_STATE</playStatus>'
+            + '<track>A track with a long title that should fit on a single line</track>'
+            + '<artist>An artist with a similarly long name</artist></nowPlaying>';
+        const fetchDevice = jest.mocked(fetch).getMockImplementation()!;
+        jest.mocked(fetch).mockImplementation((uri, options) => String(uri).endsWith('/now_playing')
+            ? Promise.resolve(new Response(nowPlaying))
+            : fetchDevice(uri, options));
+        const screen = await renderDevice();
+        await screen.findByLabelText('Preset 6: Silvester-Playlist');
+        expect(screen.getByLabelText('Volume slider')).toBeTruthy();
+        expect(screen.getByText('Power Off')).toBeTruthy();
+
+        const contentHeight = await measureDeviceLayout(screen.toJSON(), metrics.frame.width);
+        const nativeToolbarHeight = 56;
+        const availableHeight = metrics.frame.height - metrics.insets.top - nativeToolbarHeight;
+        expect(contentHeight).toBeGreaterThan(300);
+        expect(contentHeight).toBeLessThanOrEqual(availableHeight);
     });
 
     it('reads now-playing and volume status from their dedicated APIs', async () => {

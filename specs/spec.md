@@ -54,10 +54,12 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 
 - when the `Aftertouch source` is not empty, use the `Device Discovery API only Read` to get all known devices
 - list all known devices on this screen, showing each qualifying device `name` and `ip_address`
+- The gear opens a menu with left-aligned `Settings` and `Reorder devices` options. When at least two devices are listed, choose `Reorder devices`, use the up and down buttons, then tap `Done` to save the order on this phone for the configured Aftertouch source. The app restores positions by device serial number when it loads the list. Devices without a saved position appear at the end in discovery order, and temporarily unseen devices keep their saved positions.
 
 ## Device Status and Controls
 
 - The device page displays the selected device name and IP address.
+- The status, six presets, inputs, volume, and playback and power controls are sized to fit without scrolling on both supported portrait test profiles at standard text size. The page can scroll when a smaller window or larger text needs more room.
 - It reads status from the device at `http://<ip_address>:8090/now_playing`, volume from `http://<ip_address>:8090/volume`, and presets from `http://<ip_address>:8090/presets`.
 - It displays the source, track/station, artist, volume, mute state, and configured presets when returned by the device. The status box always reserves a second and third text row. For `stored_music`, the second row is `Track` and the third is `Artist`; both are single-line fields. If the artist is empty and the title contains a hyphen, the text before the first hyphen is displayed as the artist and the text after it as the track. For `intune` (or the API spelling `tunein`), the second row is labeled `Station` and the third row is empty. For `STANDBY`, both rows are empty.
 - It supports manual refresh, automatic refresh every 15 seconds, previous track, play/pause, next track, power, volume increase, volume decrease, and preset selection actions. After a transport, power, previous/next-track, or preset key is pressed, it reloads status once per second for up to 10 seconds and stops as soon as the now-playing source, play status, track, or artist changes. Previous track, play/pause, and next track are arranged in that order.
@@ -160,6 +162,8 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 
 ## Testing
 
+- Home, Device, Library, and TuneIn screen tests run with both portrait viewport profiles in `tests/deviceViewports.tsx`. The OPPO A16 (CPH2269) uses a 360 × 800 dp frame and a 48 dp bottom inset for three-button navigation. The Xiaomi Mi 10T Pro (apollon) uses a 393 × 873 dp frame and a zero bottom inset for a hidden navigation bar. Both profiles use a 24 dp test status-bar inset. [OPPO specifications](https://www.oppo.com/en/smartphones/series-a/a16/specs/) · [OPPO Android density](https://www.deviceinfo.app/devices/oppo/a16/) · [Xiaomi display dimensions](https://yesviz.com/devices/xiaomi-mi-10t-pro/) · [Android system bar dimensions](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-11.0.0_r1/core/res/res/values/dimens.xml#L32-L49)
+- The regular Device screen tests lay out the populated React Native controls with Yoga at both widths. They check the content height, including bottom navigation padding, against the space below the status bar and Android toolbar.
 - Home device loading is covered by `tests/index.test.tsx`.
 - The test uses `test-data/setup-devices.json` as the mocked `GET /setup/devices` response.
 - Dedicated device API fixtures are stored in `test-data/now-playing.xml`, `test-data/volume.xml`, `test-data/presets.xml`, and `test-data/key-response.xml`.

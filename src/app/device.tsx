@@ -4,7 +4,7 @@ import Slider from '@react-native-community/slider';
 import {VolumeManager} from 'react-native-volume-manager';
 import {Link, Stack, useLocalSearchParams} from 'expo-router';
 import {useEffect, useRef, useState} from 'react';
-import {Image, Platform, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {vibrateBypass} from '../native/forcedVibration';
 import {clearLibraryState} from '../libraryState';
@@ -29,6 +29,19 @@ type Preset = {
 };
 
 const HAPTICS_STORAGE_KEY = 'aftertouch.haptics.enabled';
+const PAGE_HORIZONTAL_PADDING = 16;
+const PAGE_TOP_PADDING = 8;
+const PAGE_BOTTOM_PADDING = 12;
+const BOX_GAP = 10;
+const CARD_HORIZONTAL_PADDING = 14;
+const CARD_VERTICAL_PADDING = 12;
+const CARD_GAP = 6;
+const PRESET_GAP = 8;
+const PRESET_COLUMNS = 3;
+const MIN_PRESET_SIZE = 48;
+const DEFAULT_PRESET_SIZE = 86;
+
+type MeasuredSection = 'status' | 'play-title' | 'sources' | 'volume' | 'controls' | 'error';
 
 function parameter(value: string | string[] | undefined) {
     return Array.isArray(value) ? value[0] ?? '' : value ?? '';
@@ -112,6 +125,8 @@ export default function DeviceScreen() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [hapticsEnabled, setHapticsEnabled] = useState(false);
+    const [viewport, setViewport] = useState<{width: number; height: number}>();
+    const [sectionHeights, setSectionHeights] = useState<Partial<Record<MeasuredSection, number>>>({});
     const volumeRef = useRef<VolumeStatus | null>(null);
     const nativeVolumeRef = useRef<number | null>(null);
 
@@ -304,14 +319,47 @@ export default function DeviceScreen() {
     const secondaryValue = isStandby ? '' : displayStatus?.track ?? '';
     const secondaryText = secondaryValue ? secondaryLabel + ': ' + secondaryValue : '';
     const tertiaryValue = isStandby || isIntune ? '' : displayStatus?.artist ?? '';
+    const bottomPadding = PAGE_BOTTOM_PADDING + insets.bottom;
+    const outsidePlay: MeasuredSection[] = ['controls'];
+    if (error) outsidePlay.push('error');
+    if (status) outsidePlay.push('status');
+    if (volume) outsidePlay.push('volume');
+    const fixedSections: MeasuredSection[] = [...outsidePlay, 'play-title', 'sources'];
+    const presetRows = Math.ceil(presets.length / PRESET_COLUMNS);
+    let presetSize = DEFAULT_PRESET_SIZE;
+    if (viewport && presetRows > 0) {
+        const gridWidth = viewport.width - 2 * (PAGE_HORIZONTAL_PADDING + CARD_HORIZONTAL_PADDING);
+        const maxSize = Math.floor((gridWidth - (PRESET_COLUMNS - 1) * PRESET_GAP) / PRESET_COLUMNS);
+        presetSize = Math.min(presetSize, maxSize);
+        if (fixedSections.every((section) => sectionHeights[section] !== undefined)) {
+            const fixedHeight = fixedSections.reduce((sum, section) => sum + (sectionHeights[section] ?? 0), 0);
+            const spacing = PAGE_TOP_PADDING + bottomPadding + outsidePlay.length * BOX_GAP
+                + 2 * (CARD_VERTICAL_PADDING + CARD_GAP) + (presetRows - 1) * PRESET_GAP;
+            const heightPerPreset = Math.floor((viewport.height - fixedHeight - spacing) / presetRows);
+            presetSize = Math.min(maxSize, Math.max(MIN_PRESET_SIZE, heightPerPreset));
+        }
+    }
+
+    function measureSection(section: MeasuredSection, event: LayoutChangeEvent) {
+        const height = Math.ceil(event.nativeEvent.layout.height);
+        setSectionHeights((previous) => previous[section] === height ? previous : {...previous, [section]: height});
+    }
+
+    function measureViewport(event: LayoutChangeEvent) {
+        const {width, height} = event.nativeEvent.layout;
+        if (width > 0 && height > 0) {
+            setViewport((previous) => previous?.width === width && previous.height === height ? previous : {width, height});
+        }
+    }
 
     return (
         <>
             <Stack.Screen options={{title: deviceName}}/>
             <View style={styles.safe}>
-                <ScrollView contentContainerStyle={[styles.container, {paddingBottom: 24 + insets.bottom}]}>
-                {error ? <Text style={styles.error}>{error}</Text> : null}
-                {status ? <View style={styles.card}>
+                <ScrollView testID="device-controls-page" alwaysBounceVertical={false} onLayout={measureViewport}
+                            contentContainerStyle={[styles.container, {minHeight: viewport?.height, paddingBottom: bottomPadding}]}>
+                {error ? <Text style={styles.error} onLayout={(event) => measureSection('error', event)}>{error}</Text> : null}
+                {status ? <View testID="device-status" style={styles.card} onLayout={(event) => measureSection('status', event)}>
                     <View style={styles.statusHeader}>
                         <Text style={styles.sectionTitle}>Status</Text>
                         <Text style={styles.address}>{ipAddress}:8090</Text>
@@ -322,8 +370,8 @@ export default function DeviceScreen() {
                     </View>
                     <Text numberOfLines={1} ellipsizeMode="tail" style={styles.value}>{tertiaryValue ? 'Artist: ' + tertiaryValue : ''}</Text>
                 </View> : null}
-                <View style={styles.card}>
-                    <Text style={styles.sectionTitle}>Play</Text>
+                <View testID="device-play-card" style={styles.card}>
+                    <Text testID="device-play-title" style={styles.sectionTitle} onLayout={(event) => measureSection('play-title', event)}>Play</Text>
                     {presets.length > 0 ? <View style={styles.presetGrid}>
                         {presets.map((preset) => (
                             <Pressable
@@ -331,17 +379,17 @@ export default function DeviceScreen() {
                                 accessibilityLabel={'Preset ' + preset.id + ': ' + preset.name}
                                 disabled={busy}
                                 onPress={() => void sendKey('PRESET_' + preset.id)}
-                                style={styles.presetButton}
+                                style={[styles.presetButton, viewport ? {width: presetSize} : styles.defaultPresetSize]}
                             >
                                 {preset.containerArt ? (
                                     <Image accessibilityIgnoresInvertColors source={{uri: preset.containerArt}} style={styles.presetImage} testID={'preset-image-' + preset.id}/>
                                 ) : (
-                                    <Text style={styles.presetFallback}>{preset.name.toLowerCase()}</Text>
+                                    <Text numberOfLines={3} style={styles.presetFallback}>{preset.name.toLowerCase()}</Text>
                                 )}
                             </Pressable>
                         ))}
                     </View> : <Text style={styles.message}>No configured presets.</Text>}
-                    <View style={styles.libraryRow}>
+                    <View testID="device-sources" style={styles.libraryRow} onLayout={(event) => measureSection('sources', event)}>
                         <Link
                             href={('/tunein?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never}
                             asChild
@@ -363,7 +411,7 @@ export default function DeviceScreen() {
                         </Pressable>
                     </View>
                 </View>
-                {volume ? <View style={styles.card}>
+                {volume ? <View testID="device-volume" style={styles.card} onLayout={(event) => measureSection('volume', event)}>
                     <View style={styles.volumeHeader}>
                         <Text style={styles.sectionTitle}>Volume</Text>
                         <Text accessibilityLabel="Current volume" style={styles.volume}>{volume.muted ? 'Muted' : volume.target}</Text>
@@ -394,14 +442,14 @@ export default function DeviceScreen() {
                         </Pressable>
                     </View>
                 </View> : null}
-                <View style={styles.controls}>
-                    <Pressable accessibilityLabel="Previous track" disabled={busy || isStandby} onPress={() => void sendKey('PREV_TRACK')} style={StyleSheet.flatten([styles.button, (busy || isStandby) && styles.buttonDisabled])}>
+                <View testID="device-controls" style={styles.controls} onLayout={(event) => measureSection('controls', event)}>
+                    <Pressable accessibilityLabel="Previous track" disabled={busy || isStandby} onPress={() => void sendKey('PREV_TRACK')} style={[styles.button, styles.transportButton, (busy || isStandby) && styles.buttonDisabled]}>
                         <Text style={StyleSheet.flatten([styles.buttonText, (busy || isStandby) && styles.buttonTextDisabled])}>⏮</Text>
                     </Pressable>
-                    <Pressable accessibilityLabel={isPlaying ? 'Pause' : 'Play'} disabled={busy || isStandby} onPress={() => void sendKey('PLAY_PAUSE')} style={StyleSheet.flatten([styles.button, (busy || isStandby) && styles.buttonDisabled])}>
+                    <Pressable accessibilityLabel={isPlaying ? 'Pause' : 'Play'} disabled={busy || isStandby} onPress={() => void sendKey('PLAY_PAUSE')} style={[styles.button, styles.transportButton, (busy || isStandby) && styles.buttonDisabled]}>
                         <Text style={StyleSheet.flatten([styles.buttonText, (busy || isStandby) && styles.buttonTextDisabled])}>{isPlaying ? '⏸' : '▶'}</Text>
                     </Pressable>
-                    <Pressable accessibilityLabel="Next track" disabled={busy || isStandby} onPress={() => void sendKey('NEXT_TRACK')} style={StyleSheet.flatten([styles.button, (busy || isStandby) && styles.buttonDisabled])}>
+                    <Pressable accessibilityLabel="Next track" disabled={busy || isStandby} onPress={() => void sendKey('NEXT_TRACK')} style={[styles.button, styles.transportButton, (busy || isStandby) && styles.buttonDisabled]}>
                         <Text style={StyleSheet.flatten([styles.buttonText, (busy || isStandby) && styles.buttonTextDisabled])}>⏭</Text>
                     </Pressable>
                     <Pressable disabled={busy} onPress={() => void sendKey('POWER')} style={styles.button}>
@@ -416,32 +464,34 @@ export default function DeviceScreen() {
 
 const styles = StyleSheet.create({
     safe: {flex: 1, backgroundColor: '#0b0b0b'},
-    container: {flexGrow: 1, padding: 24, paddingTop: 0, gap: 16},
+    container: {flexGrow: 1, justifyContent: 'space-between', paddingHorizontal: PAGE_HORIZONTAL_PADDING, paddingTop: PAGE_TOP_PADDING, gap: BOX_GAP},
     title: {color: '#ffffff', fontSize: 32, fontWeight: '700'},
     address: {color: '#9ca3af', flexShrink: 1, fontSize: 15, textAlign: 'right'},
     message: {color: '#d1d5db', fontSize: 16},
     error: {color: '#f87171', fontSize: 16},
-    card: {backgroundColor: '#1f2937', borderRadius: 16, padding: 18, gap: 8},
-    sectionTitle: {color: '#f87171', fontSize: 14, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase'},
+    card: {backgroundColor: '#1f2937', borderRadius: 16, paddingHorizontal: CARD_HORIZONTAL_PADDING, paddingVertical: CARD_VERTICAL_PADDING, gap: CARD_GAP},
+    sectionTitle: {color: '#f87171', fontSize: 14, lineHeight: 18, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase'},
     statusHeader: {alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between'},
-    value: {color: '#ffffff', fontSize: 17},
+    value: {color: '#ffffff', fontSize: 17, lineHeight: 22},
     statusTrackRow: {minHeight: 24},
     trackValue: {color: '#ffffff', fontSize: 17, lineHeight: 24},
-    presetGrid: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12},
-    presetButton: {width: '31%', aspectRatio: 1, overflow: 'hidden', borderColor: '#6b7280', borderRadius: 12, borderWidth: 1, backgroundColor: '#111827', alignItems: 'center', justifyContent: 'center'},
+    presetGrid: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: PRESET_GAP},
+    presetButton: {aspectRatio: 1, overflow: 'hidden', borderColor: '#6b7280', borderRadius: 12, borderWidth: 1, backgroundColor: '#111827', alignItems: 'center', justifyContent: 'center'},
+    defaultPresetSize: {width: '31%', maxWidth: DEFAULT_PRESET_SIZE},
     presetImage: {width: '100%', height: '100%'},
-    presetFallback: {color: '#ffffff', fontSize: 13, textAlign: 'center', padding: 8},
-    libraryRow: {alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 12},
-    volumeHeader: {minHeight: 34, justifyContent: 'center', position: 'relative'},
+    presetFallback: {color: '#ffffff', fontSize: 13, lineHeight: 16, textAlign: 'center', padding: 6},
+    libraryRow: {alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+    volumeHeader: {minHeight: 32, justifyContent: 'center', position: 'relative'},
     volume: {color: '#ffffff', fontSize: 28, fontWeight: '700', left: 0, position: 'absolute', right: 0, textAlign: 'center'},
     volumeControls: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, flexDirection: 'row', gap: 4, overflow: 'hidden', paddingHorizontal: 4},
     slider: {flex: 1, height: 40},
     volumeButton: {alignItems: 'center', backgroundColor: '#ffffff', height: 48, justifyContent: 'center', width: 56},
     volumeButtonText: {color: '#111111', fontSize: 28, fontWeight: '700', lineHeight: 32},
-    controls: {flexDirection: 'row', flexWrap: 'wrap', gap: 12},
-    button: {backgroundColor: '#ffffff', borderRadius: 999, paddingHorizontal: 18, paddingVertical: 12},
-    buttonText: {color: '#111111', fontSize: 15, fontWeight: '600'},
-    sourceIconButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, height: 44, justifyContent: 'center', marginLeft: 'auto', width: 44},
+    controls: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+    button: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, justifyContent: 'center', minHeight: 48, paddingHorizontal: 16},
+    transportButton: {flexBasis: 48, flexGrow: 1, minWidth: 48, paddingHorizontal: 8},
+    buttonText: {color: '#111111', fontSize: 15, fontWeight: '600', lineHeight: 20},
+    sourceIconButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, height: 48, justifyContent: 'center', marginLeft: 'auto', width: 48},
     bluetoothIcon: {color: '#111111', fontSize: 27, fontWeight: '700', lineHeight: 32},
     buttonDisabled: {backgroundColor: '#4b5563'},
     buttonTextDisabled: {color: '#9ca3af'}

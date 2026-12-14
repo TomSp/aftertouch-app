@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {act, fireEvent, render, waitFor, within} from '@testing-library/react-native';
+import {act, fireEvent, waitFor, within} from '@testing-library/react-native';
 import {File, type PickSingleFileOptions, type PickSingleFileResult} from 'expo-file-system';
 import {fetch as fetchWithoutRedirect} from 'expo/fetch';
 import {clearSharedPayloads, getSharedPayloads} from 'expo-sharing';
 import {Alert, Image, Linking, Platform} from 'react-native';
-import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {redirectSystemPath} from '../src/app/+native-intent';
 import LibraryScreen from '../src/app/library';
+import {deviceViewports, renderOnDevice} from './deviceViewports';
 
 const mediaServersResponse = fs.readFileSync('test-data/list-media-servers.xml', 'utf8');
 const rootBrowseResponse = fs.readFileSync('test-data/library-root-browse.json', 'utf8');
@@ -47,15 +47,9 @@ jest.mock('expo-router', () => ({
     useRouter: () => ({back: mockBack})
 }));
 
-function renderLibrary() {
-    return render(
-        <SafeAreaProvider initialMetrics={{frame: {x: 0, y: 0, width: 320, height: 640}, insets: {top: 0, right: 0, bottom: 0, left: 0}}}>
-            <LibraryScreen/>
-        </SafeAreaProvider>
-    );
-}
+describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
+    const renderLibrary = () => renderOnDevice(<LibraryScreen/>, metrics);
 
-describe('LibraryScreen', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockDeviceIp = '192.168.1.187';

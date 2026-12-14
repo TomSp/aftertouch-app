@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {fireEvent, render, waitFor} from '@testing-library/react-native';
+import {fireEvent, waitFor} from '@testing-library/react-native';
 import {Keyboard} from 'react-native';
-import {SafeAreaProvider} from 'react-native-safe-area-context';
 import TuneInScreen from '../src/app/tunein';
+import {deviceViewports, renderOnDevice} from './deviceViewports';
 
 const searchResponse = fs.readFileSync('test-data/tunein-search.json', 'utf8');
 const browseResponse = fs.readFileSync('test-data/tunein-navigate.json', 'utf8');
@@ -22,7 +22,9 @@ jest.mock('expo-router', () => ({
     useRouter: () => ({back: mockBack})
 }));
 
-describe('TuneInScreen', () => {
+describe.each(deviceViewports)('TuneInScreen on $name', ({metrics}) => {
+    const renderTuneIn = () => renderOnDevice(<TuneInScreen/>, metrics);
+
     beforeEach(() => {
         jest.clearAllMocks();
         (AsyncStorage.getItem as jest.Mock).mockResolvedValue('http://azsound.home.spengler.berlin:8000');
@@ -30,11 +32,7 @@ describe('TuneInScreen', () => {
     });
 
     it('searches the targeted device and renders station results', async () => {
-        const screen = await render(
-            <SafeAreaProvider initialMetrics={{frame: {x: 0, y: 0, width: 320, height: 640}, insets: {top: 0, right: 0, bottom: 0, left: 0}}}>
-                <TuneInScreen/>
-            </SafeAreaProvider>
-        );
+        const screen = await renderTuneIn();
 
         await fireEvent.changeText(screen.getByLabelText('TuneIn search'), '94,3');
         await waitFor(() => expect(screen.getByLabelText('Search TuneIn')).not.toBeDisabled());
@@ -45,11 +43,7 @@ describe('TuneInScreen', () => {
     });
 
     it('returns to the device screen from the header title', async () => {
-        const screen = await render(
-            <SafeAreaProvider initialMetrics={{frame: {x: 0, y: 0, width: 320, height: 640}, insets: {top: 0, right: 0, bottom: 0, left: 0}}}>
-                <TuneInScreen/>
-            </SafeAreaProvider>
-        );
+        const screen = await renderTuneIn();
 
         await waitFor(() => expect(screen.getByLabelText('Browse TuneIn')).not.toBeDisabled());
         await fireEvent.press(screen.getByLabelText('Back to EZ SoundTouch'));
@@ -58,11 +52,7 @@ describe('TuneInScreen', () => {
     });
 
     it('selects a station on the device and returns to the device screen', async () => {
-        const screen = await render(
-            <SafeAreaProvider initialMetrics={{frame: {x: 0, y: 0, width: 320, height: 640}, insets: {top: 0, right: 0, bottom: 0, left: 0}}}>
-                <TuneInScreen/>
-            </SafeAreaProvider>
-        );
+        const screen = await renderTuneIn();
 
         await fireEvent.changeText(screen.getByLabelText('TuneIn search'), '94,3');
         await waitFor(() => expect(screen.getByLabelText('Search TuneIn')).not.toBeDisabled());
@@ -79,11 +69,7 @@ describe('TuneInScreen', () => {
         }));
     });
     it('browses TuneIn categories on the targeted device', async () => {
-        const screen = await render(
-            <SafeAreaProvider initialMetrics={{frame: {x: 0, y: 0, width: 320, height: 640}, insets: {top: 0, right: 0, bottom: 0, left: 0}}}>
-                <TuneInScreen/>
-            </SafeAreaProvider>
-        );
+        const screen = await renderTuneIn();
 
         await waitFor(() => expect(screen.getByLabelText('Browse TuneIn')).not.toBeDisabled());
         await fireEvent.press(screen.getByLabelText('Browse TuneIn'));
