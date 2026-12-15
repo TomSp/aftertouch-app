@@ -198,14 +198,12 @@ export default function FavoritesScreen() {
 
     return (
         <View style={[styles.screen, {paddingBottom: bottom}]}>
-            <Stack.Screen options={{
-                title: 'Favorites',
-                headerTitle: () => (
-                    <Pressable accessibilityRole="button" accessibilityLabel={'Back to ' + deviceName} onPress={() => router.back()}>
-                        <Text style={styles.heading}>Favorites</Text>
-                    </Pressable>
-                )
-            }}/>
+            <Stack.Screen options={{title: 'Favorites'}}/>
+            <Pressable accessibilityRole="button" accessibilityLabel={ip_address ? 'Back to ' + deviceName : 'Back to Home'}
+                       onPress={() => router.dismissTo(ip_address ? {pathname: '/device', params: {ip_address, name: deviceName}} : '/')}
+                       style={styles.backButton}>
+                <Text style={styles.backButtonText}>Back</Text>
+            </Pressable>
             <ScrollView contentContainerStyle={styles.list} scrollEnabled={!drag}>
                 {busy ? <ActivityIndicator accessibilityLabel="Loading favorites" color="#f87171"/> : null}
                 {error || favorites?.error
@@ -275,7 +273,8 @@ export default function FavoritesScreen() {
 
 const styles = StyleSheet.create({
     screen: {backgroundColor: '#0b0b0b', flex: 1},
-    heading: {color: '#f5f5f5', fontSize: 18, fontWeight: '600'},
+    backButton: {alignSelf: 'flex-start', justifyContent: 'center', marginStart: 12, minHeight: 44, paddingHorizontal: 4},
+    backButtonText: {color: '#f87171', fontSize: 16, fontWeight: '600'},
     list: {gap: 12, padding: 16},
     row: {alignItems: 'center', backgroundColor: '#1f2937', borderRadius: 12, flexDirection: 'row', gap: 8, minHeight: 72, paddingStart: 12, paddingEnd: 12},
     rowWithReorder: {paddingEnd: 4},

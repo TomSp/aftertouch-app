@@ -33,6 +33,7 @@ Expo-based Android app for discovering and controlling Aftertouch devices.
 - The TuneIn button on `/device` opens `/tunein` with the selected device name and IP address.
 - The Library button on `/device` opens `/library` with the selected device name and IP address. Settings opens the same route with `select_root=true` for root selection.
 - The Favorites button beside Library on `/device` opens `/favorites` for the selected device.
+- The visible `Back` button in Favorites opens the selected device screen, including when Favorites was opened from Library. If no device is specified, it opens Home.
 - The home screen exposes settings through a conventional gear icon in the top-right corner.
 - The shared header shows `assets/icon.png` at 40 × 40 dp on the left side.
 - The header-left app icon is clickable and navigates to `/`.

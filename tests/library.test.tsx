@@ -14,6 +14,7 @@ const mediaServersResponse = fs.readFileSync('test-data/list-media-servers.xml',
 const rootBrowseResponse = fs.readFileSync('test-data/library-root-browse.json', 'utf8');
 const musicBrowseResponse = fs.readFileSync('test-data/library-music-browse.json', 'utf8');
 const mockBack = jest.fn();
+const mockDismissTo = jest.fn();
 const mockPush = jest.fn();
 const mockFollowLink = jest.fn();
 let mockFavoritePath: string | undefined;
@@ -54,7 +55,7 @@ jest.mock('expo-router', () => {
         Stack: {Screen: ({options}: {options?: {headerTitle?: () => React.ReactNode}}) => options?.headerTitle?.() ?? null},
         useLocalSearchParams: () => ({ip_address: mockDeviceIp, name: 'EZ SoundTouch', shared_cover: mockSharedCoverId, favorite: mockFavoritePath}),
         useFocusEffect: (callback: React.EffectCallback) => jest.requireActual('react').useEffect(callback, [callback]),
-        useRouter: () => ({back: mockBack, push: mockPush})
+        useRouter: () => ({back: mockBack, dismissTo: mockDismissTo, push: mockPush})
     };
 });
 
@@ -479,6 +480,15 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
         expect(AsyncStorage.setItem).toHaveBeenCalledWith(
             sharedCoverKey, JSON.stringify({[path]: releaseId, [otherPath]: {checkedAt}})
         );
+    });
+
+    it('returns from Favorites to the selected device', async () => {
+        mockDeviceIp = '192.168.1.188';
+        const favorites = await renderOnDevice(<FavoritesScreen/>, metrics);
+
+        await fireEvent.press(favorites.getByText('Back'));
+
+        expect(mockDismissTo).toHaveBeenCalledWith({pathname: '/device', params: {ip_address: mockDeviceIp, name: 'EZ SoundTouch'}});
     });
 
     it('saves Library favorites and opens, reorders, and removes them directly in Favorites', async () => {
