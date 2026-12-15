@@ -76,7 +76,7 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 ### Browsing and playback
 
 - In playback mode, the Library opens the device's last successful browse location, the configured root if there is no saved location, or the media-server list if neither is set.
-- Tap a folder row to browse it. A single `Back` button opens the previous library level when one exists. The `<device> Library` header returns to the previous screen.
+- Tap a folder row to browse it from the top. The `Back` button returns to the previous library level and restores its scroll offset. The `<device> Library` header returns to the previous screen.
 - The search field and button sit to the right of `Back`. Submit with the search button or keyboard to filter the current list by name or subtitle, ignoring case. Clear the field or navigate to another level to see the full list again.
 - A successful playback request returns to the device screen. While a request is in progress, the Library shows a loading indicator and disables browse and playback actions. Failed requests display an error. Empty results show `Empty folder` or `No media servers found.` according to the current level.
 
@@ -108,7 +108,7 @@ The service supplies the entry names. The server-root fixture lists `Browse Fold
 
 ### Saved location and folder cache
 
-- A successful browse saves the current path and breadcrumbs in AsyncStorage under `aftertouch.library.state.<ip_address>`. The device's Power, preset, and Bluetooth actions clear that saved location.
+- A successful browse saves the current path and breadcrumbs, including their scroll offsets, in AsyncStorage under `aftertouch.library.state.<ip_address>`. The device's Power, preset, and Bluetooth actions clear that saved location.
 - AsyncStorage stores folder classifications under `aftertouch.library.contents.<library_url>`. The key includes the configured Aftertouch source and selected device IP. Each folder path is recorded as `tracks`, `empty`, or `other` with the time it was checked.
 - The Library restores cached classifications when opened. Known playable rows show their Play buttons as soon as the list is available. If the restored location is a known playable folder, its `Play folder` button appears disabled while the folder refreshes. A successful refresh enables it if the folder still contains playable tracks and removes it otherwise.
 - After displaying a folder list in playback mode, the Library checks listed folders with no cached classification, a classification at least 24 hours old, or a playable classification that needs a cover lookup. It checks immediate contents with at most two concurrent background requests. Browsing and playback remain available while those checks run.
@@ -169,7 +169,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 - Dedicated device API fixtures are stored in `test-data/now-playing.xml`, `test-data/volume.xml`, `test-data/presets.xml`, and `test-data/key-response.xml`.
 - The device API fixtures represent the `/now_playing`, `/volume`, and `/presets` responses, plus the documented `/key` success response. TuneIn fixtures are stored in `test-data/tunein-search.json` and `test-data/tunein-navigate.json`.
 - It verifies that only fixture devices with a non-empty `device_serial_number` are rendered with their `name` and `ip_address`, and that the configured API URI is requested.
-- `tests/library.test.tsx` covers media-server discovery, folder navigation, track and folder playback, restored browse locations, cached playability, and searching for and restoring a saved cover. Fixtures are `test-data/list-media-servers.xml`, `test-data/library-root-browse.json`, and `test-data/library-music-browse.json`.
+- `tests/library.test.tsx` covers media-server discovery, folder navigation and Back scroll restoration, track and folder playback, restored browse locations, cached playability, and searching for and restoring a saved cover. Fixtures are `test-data/list-media-servers.xml`, `test-data/library-root-browse.json`, and `test-data/library-music-browse.json`.
 - Run the test suite with `npm test -- --runInBand`.
 - Run `npm test -- --runInBand tests/release.test.js` to verify patch, minor, and major releases with a temporary Git repository and local remote. The tests simulate the Android build, GitHub release, and Google Play upload.
 

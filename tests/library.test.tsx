@@ -635,6 +635,45 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('http://azsound.home.spengler.berlin:8000/api/control/devices/192.168.1.187/library/browse?account=4d696e69-444c-164e-9d41-50c7bfbaf54a%2F0&location=1&type=dir', undefined));
     });
 
+    it('restores the scroll offset of each parent list when pressing Back', async () => {
+        const fetchLibrary = jest.mocked(global.fetch).getMockImplementation()!;
+        jest.mocked(global.fetch).mockImplementation(async (url, options) => {
+            const response = await fetchLibrary(url, options);
+            if (!String(url).includes('/library/browse')) return response;
+            const payload = JSON.parse(await response.text());
+            const [entry] = payload.data.entries;
+            payload.data.entries.unshift(...Array.from({length: 15}, (_, index) => ({
+                ...entry, name: 'Folder ' + index, location: 'test-' + index
+            })));
+            return {...response, text: async () => JSON.stringify(payload)};
+        });
+
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByLabelText('Browse TomsArcher'));
+        const list = () => screen.getByTestId('library-list');
+        const scrollTo = async (y: number) => fireEvent.scroll(list(), {nativeEvent: {contentOffset: {x: 0, y}}});
+        const expectOffset = (y: number) => expect(list()).toHaveProp('contentOffset', {x: 0, y});
+        const back = () => fireEvent.press(screen.getByRole('button', {name: 'Back'}));
+
+        await scrollTo(720);
+        await fireEvent.press(await screen.findByLabelText('Browse Music'));
+        await screen.findByLabelText('Browse Album');
+        expectOffset(0);
+
+        await scrollTo(915);
+        await fireEvent.press(screen.getByLabelText('Browse Album'));
+        expect(await screen.findByLabelText('Browse Music')).toBeTruthy();
+        expectOffset(0);
+
+        await back();
+        await screen.findByLabelText('Browse Album');
+        expectOffset(915);
+
+        await back();
+        await screen.findByLabelText('Browse Music');
+        expectOffset(720);
+    });
+
     it('allows playback from a folder row after finding playable tracks inside', async () => {
         const screen = await renderLibrary();
 

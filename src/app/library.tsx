@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Stack, useLocalSearchParams, useRouter} from 'expo-router';
-import {useEffect, useEffectEvent, useState} from 'react';
+import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import CoverArtPicker from '../CoverArtPicker';
@@ -26,6 +26,7 @@ type LibraryBreadcrumb = {
     path: string;
     name: string;
     image?: string;
+    scrollOffset?: number;
 };
 
 type PlaybackTarget = {
@@ -266,7 +267,8 @@ export default function LibraryScreen() {
     const deviceBaseUri = 'http://' + ipAddress + ':8090';
     const libraryApiPath = '/api/control/devices/' + ipAddress + '/library';
     const libraryUrl = sourceBaseUri + libraryApiPath;
-    const [listing, setListing] = useState<{url: string; items: LibraryItem[]}>({url: '', items: []});
+    const [listing, setListing] = useState<{url: string; items: LibraryItem[]; initialScrollOffset?: number}>({url: '', items: []});
+    const scrollOffset = useRef(0);
     const {items} = listing;
     const [query, setQuery] = useState('');
     const [submittedQuery, setSubmittedQuery] = useState('');
@@ -363,7 +365,7 @@ export default function LibraryScreen() {
                     setFolderCovers(covers);
                     setBrowsePath(path);
                     setBreadcrumbs(nextBreadcrumbs ?? []);
-                    await browse(path, nextBreadcrumbs?.at(-1)?.name ?? 'Library', nextBreadcrumbs, nextSource);
+                    await browse(path, {name: nextBreadcrumbs?.at(-1)?.name, previousLevels: nextBreadcrumbs, source: nextSource});
                 }
             } catch {
                 if (mounted && ipAddress) {
@@ -465,17 +467,24 @@ export default function LibraryScreen() {
         Keyboard.dismiss();
     }
 
-    async function browse(path = '', itemName = 'Library', breadcrumbOverride?: LibraryBreadcrumb[], sourceOverride = sourceBaseUri) {
-        if (!ipAddress || (path && !sourceOverride)) {
+    async function browse(path = '', {
+        name = 'Library',
+        previousLevels,
+        source = sourceBaseUri,
+        initialScrollOffset = 0
+    }: {name?: string; previousLevels?: LibraryBreadcrumb[]; source?: string; initialScrollOffset?: number} = {}) {
+        if (!ipAddress || (path && !source)) {
             return;
         }
 
         const image = items.find((item) => item.path === path)?.image || undefined;
-        const nextBreadcrumbs = breadcrumbOverride ?? (path ? [...breadcrumbs, {path: browsePath, name: itemName, image}] : []);
+        const nextBreadcrumbs = previousLevels ?? (path
+            ? [...breadcrumbs, {path: browsePath, name, image, scrollOffset: scrollOffset.current}]
+            : []);
         setLoading(true);
         setError(null);
         try {
-            const url = sourceOverride + libraryApiPath;
+            const url = source + libraryApiPath;
             const target = path ? url + path : deviceBaseUri + '/listMediaServers';
             const result = await requestText(target);
             const nextItems = path ? parseLibraryItems(result) : parseMediaServers(result);
@@ -484,7 +493,8 @@ export default function LibraryScreen() {
             }
             setBreadcrumbs(nextBreadcrumbs);
             setBrowsePath(path);
-            setListing({url: path ? url : '', items: nextItems});
+            scrollOffset.current = initialScrollOffset;
+            setListing({url: path ? url : '', items: nextItems, initialScrollOffset});
             setQuery('');
             setSubmittedQuery('');
             if (ipAddress) {
@@ -564,7 +574,10 @@ export default function LibraryScreen() {
                         <Pressable
                             accessibilityRole="button"
                             disabled={loading}
-                            onPress={() => void browse(parentFolder.path, 'Library', breadcrumbs.slice(0, -1))}
+                            onPress={() => void browse(parentFolder.path, {
+                                previousLevels: breadcrumbs.slice(0, -1),
+                                initialScrollOffset: Number.isFinite(parentFolder.scrollOffset) ? parentFolder.scrollOffset : 0
+                            })}
                             style={styles.backButton}
                         >
                             <Text style={styles.backButtonText}>Back</Text>
@@ -594,7 +607,15 @@ export default function LibraryScreen() {
                         </Pressable>
                     </View>
                 </View>
-                <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+                <ScrollView
+                    key={breadcrumbs.length + ':' + browsePath}
+                    testID="library-list"
+                    contentContainerStyle={styles.container}
+                    contentOffset={{x: 0, y: listing.initialScrollOffset ?? 0}}
+                    keyboardShouldPersistTaps="handled"
+                    onScroll={({nativeEvent}) => { scrollOffset.current = Math.max(0, nativeEvent.contentOffset.y); }}
+                    scrollEventThrottle={16}
+                >
                     {error ? <Text style={styles.error}>{error}</Text> : null}
                     {!loading && !error && matchingItems.length === 0 ? (
                         <Text style={styles.message}>{submittedQuery ? 'No matching entries.' : browsePath ? 'Empty folder' : 'No media servers found.'}</Text>
@@ -630,7 +651,7 @@ export default function LibraryScreen() {
                                     accessibilityHint={selectingRoot && item.isDir ? 'Long press to set this folder as the Library root.' : undefined}
                                     disabled={loading || !item.isDir}
                                     onLongPress={() => selectingRoot && item.isDir ? void selectItemAsRoot(item) : undefined}
-                                    onPress={() => item.isDir ? void browse(item.path, item.name) : undefined}
+                                    onPress={() => item.isDir ? void browse(item.path, {name: item.name}) : undefined}
                                     style={styles.itemBrowse}
                                 >
                                     {image ? <Image accessibilityLabel={'Cover art for ' + item.name} accessibilityIgnoresInvertColors
