@@ -458,6 +458,37 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
         );
     });
 
+    it('previews cover art on long press from the list and the open folder', async () => {
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        const releaseId = 'bd799a63-d408-4c9e-b0d9-20302a94d6a1';
+        const coverUri = 'https://coverartarchive.org/release/' + releaseId + '/front-250';
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === sharedCoverKey) return JSON.stringify({[path]: releaseId});
+            return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
+        });
+
+        const screen = await renderLibrary();
+        await fireEvent.press(await screen.findByLabelText('Browse TomsArcher'));
+        const thumbnail = await screen.findByLabelText('Cover art for Music');
+        await fireEvent(thumbnail, 'longPress');
+        const rowPreview = await screen.findByLabelText('Large cover for Music');
+        expect(rowPreview).toHaveProp('source', {uri: coverUri});
+        await fireEvent.press(rowPreview);
+        expect(screen.queryByLabelText('Large cover for Music')).toBeNull();
+
+        await fireEvent(thumbnail, 'longPress');
+        await fireEvent.press(screen.getByRole('button', {name: 'Close'}));
+        expect(screen.queryByLabelText('Large cover for Music')).toBeNull();
+
+        await fireEvent.press(screen.getByLabelText('Browse Music'));
+        await fireEvent(await screen.findByRole('button', {name: 'View folder cover art'}), 'longPress');
+        const preview = await screen.findByLabelText('Large cover for Music');
+        expect(preview).toHaveProp('source', {uri: coverUri});
+        await fireEvent(screen.getByTestId('cover-preview'), 'requestClose');
+        expect(screen.queryByLabelText('Large cover for Music')).toBeNull();
+        expect(screen.getByLabelText('Browse Album')).toBeTruthy();
+    });
+
     it('sets the first available cover for a listed album and keeps server artwork', async () => {
         const {path, breadcrumbs} = JSON.parse(savedMusicState) as {path: string; breadcrumbs: {path: string; name: string}[]};
         const state = JSON.stringify({path, breadcrumbs: [breadcrumbs[0], {...breadcrumbs[1], name: 'Abba'}]});

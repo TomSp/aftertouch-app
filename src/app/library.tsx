@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {Stack, useLocalSearchParams, useRouter} from 'expo-router';
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
-import {ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import CoverArtPicker from '../CoverArtPicker';
 import {forgetAmazonCoverTarget, rememberAmazonCoverTarget, restoreAmazonCoverTarget, subscribeToAmazonCoverShares, type AmazonCoverShare} from '../amazonCoverShare';
@@ -278,6 +278,7 @@ export default function LibraryScreen() {
     const [folderContents, setFolderContents] = useState<Record<string, FolderClassification | undefined>>({});
     const [folderCovers, setFolderCovers] = useState<Record<string, FolderCover>>({});
     const [coverSearch, setCoverSearch] = useState<CoverSearch | null>(null);
+    const [coverPreview, setCoverPreview] = useState<{uri: string; name: string} | null>(null);
     const [breadcrumbs, setBreadcrumbs] = useState<LibraryBreadcrumb[]>([]);
     const [browsePath, setBrowsePath] = useState('');
     const [configuredRoot, setConfiguredRoot] = useState<{path: string; name: string; image?: string}>({path: '', name: 'Library'});
@@ -557,6 +558,14 @@ export default function LibraryScreen() {
         closeCoverSearch();
     }
 
+    function previewFolderCover() {
+        if (folderImage) setCoverPreview({uri: folderImage, name: currentFolderName});
+    }
+
+    function closeCoverPreview() {
+        setCoverPreview(null);
+    }
+
     return (
         <>
             <Stack.Screen options={{
@@ -622,7 +631,13 @@ export default function LibraryScreen() {
                     ) : null}
                     {folderPlayback ? (
                         <View style={styles.folderActions}>
-                            {folderImage ? <Image accessibilityLabel="Folder cover art" source={{uri: folderImage}} style={styles.itemImage}/> : null}
+                            {folderImage ? (
+                                <Pressable accessibilityRole="button" accessibilityLabel="View folder cover art" disabled={loading}
+                                           onPress={previewFolderCover} onLongPress={previewFolderCover}>
+                                    <Image accessibilityLabel="Folder cover art" accessibilityIgnoresInvertColors
+                                           source={{uri: folderImage}} style={styles.itemImage}/>
+                                </Pressable>
+                            ) : null}
                             <Pressable accessibilityLabel={'Play folder ' + folderPlayback.name} accessibilityRole="button"
                                        disabled={loading} onPress={() => void playItem(folderPlayback)} style={styles.playFolderButton}>
                                 <Text style={styles.playFolderButtonText}>▶ Play folder</Text>
@@ -643,15 +658,24 @@ export default function LibraryScreen() {
                         const playback = !selectingRoot && (isPlayableTrack(item) || contents === 'tracks')
                             ? getPlaybackTarget(item.path, item.name)
                             : undefined;
+                        const previewCover = !selectingRoot && image
+                            ? () => setCoverPreview({uri: image, name: item.name})
+                            : undefined;
+                        const selectRoot = selectingRoot && item.isDir ? () => void selectItemAsRoot(item) : undefined;
 
                         return (
                             <View key={item.path} style={[styles.item, !item.isDir && styles.itemDisabled]}>
                                 <Pressable
                                     accessibilityLabel={'Browse ' + item.name + (classification ? ', ' + classification : '')}
-                                    accessibilityHint={selectingRoot && item.isDir ? 'Long press to set this folder as the Library root.' : undefined}
-                                    disabled={loading || !item.isDir}
-                                    onLongPress={() => selectingRoot && item.isDir ? void selectItemAsRoot(item) : undefined}
-                                    onPress={() => item.isDir ? void browse(item.path, {name: item.name}) : undefined}
+                                    accessibilityHint={selectRoot ? 'Long press to set this folder as the Library root.'
+                                        : previewCover ? 'Long press to view cover art.' : undefined}
+                                    accessibilityActions={previewCover ? [{name: 'viewCover', label: 'View cover art'}] : undefined}
+                                    onAccessibilityAction={({nativeEvent}) => {
+                                        if (!loading && nativeEvent.actionName === 'viewCover') previewCover?.();
+                                    }}
+                                    disabled={loading || (!item.isDir && !previewCover)}
+                                    onLongPress={selectRoot ?? previewCover}
+                                    onPress={item.isDir ? () => void browse(item.path, {name: item.name}) : undefined}
                                     style={styles.itemBrowse}
                                 >
                                     {image ? <Image accessibilityLabel={'Cover art for ' + item.name} accessibilityIgnoresInvertColors
@@ -703,6 +727,20 @@ export default function LibraryScreen() {
                                 sharedAmazonLink={coverSearch.amazonShare} onOpenAmazon={prepareAmazonSearch}
                                 onClose={closeCoverSearch} onSelect={saveCover}/>
             ) : null}
+            {coverPreview ? (
+                <Modal testID="cover-preview" animationType="fade" onRequestClose={closeCoverPreview}>
+                    <Pressable accessible={false} accessibilityViewIsModal onPress={closeCoverPreview} style={[styles.coverPreview, {
+                        paddingTop: Math.max(12, insets.top),
+                        paddingBottom: Math.max(12, insets.bottom)
+                    }]}>
+                        <Pressable accessibilityRole="button" onPress={closeCoverPreview} style={styles.closeCoverPreview}>
+                            <Text style={styles.playFolderButtonText}>Close</Text>
+                        </Pressable>
+                        <Image accessibilityLabel={'Large cover for ' + coverPreview.name} accessibilityIgnoresInvertColors
+                               source={{uri: coverPreview.uri}} resizeMode="contain" style={styles.coverPreviewImage}/>
+                    </Pressable>
+                </Modal>
+            ) : null}
         </>
     );
 }
@@ -743,6 +781,9 @@ const styles = StyleSheet.create({
     selectRootButton: {alignItems: 'center', backgroundColor: '#f87171', borderRadius: 10, justifyContent: 'center', minHeight: 44, paddingHorizontal: 12},
     selectRootButtonText: {color: '#111111', fontSize: 15, fontWeight: '600'},
     folderActions: {alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 12},
+    coverPreview: {backgroundColor: '#0b0b0b', flex: 1, gap: 12, paddingHorizontal: 16},
+    closeCoverPreview: {alignSelf: 'flex-end', backgroundColor: '#ffffff', borderRadius: 10, justifyContent: 'center', minHeight: 44, paddingHorizontal: 12},
+    coverPreviewImage: {flex: 1, width: '100%'},
     playFolderButton: {alignSelf: 'flex-start', backgroundColor: '#ffffff', borderRadius: 10, justifyContent: 'center', minHeight: 44, paddingHorizontal: 12},
     playFolderButtonText: {color: '#111111', fontSize: 15, fontWeight: '600'},
     playButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, height: 44, justifyContent: 'center', width: 44},

@@ -96,6 +96,7 @@ The service supplies the entry names. The server-root fixture lists `Browse Fold
 
 ### Cover art
 
+- In playback mode, long-press a Library entry with artwork or the open folder's cover to view a larger image. Tap anywhere in the preview or use the system Back button to return to the same list.
 - In playback mode, the Library automatically searches for artwork for the open folder and listed folders that contain playable tracks and lack artwork. It sends the same album title and optional artist as the manual search to MusicBrainz. It saves the first CD release in search order with an available front cover from the Cover Art Archive. Server artwork and saved covers take priority.
 - A completed automatic search with no cover is cached by folder for 24 hours. The Library can retry it on the next visit after that period. Request failures leave the folder eligible for retry, and manual search is available during the cache period.
 - Open a playable folder without server-supplied artwork and tap `Find cover art`. The picker positions its header below the top safe area with extra spacing. It uses the immediate parent folder name as the artist. When the parent folder is unavailable, the picker uses a consistent album artist from the track tags if available. The picker uses a consistent album title from the track tags or falls back to the current folder name. It replaces punctuation and symbols with spaces in both prefilled fields, keeping accented letters and numbers. Both fields are editable.
