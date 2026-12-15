@@ -9,16 +9,17 @@ RELEASE_NOTES="${RELEASE_NOTES:-}"
 
 usage() {
   cat >&2 <<EOF
-Usage: $0 [options] [patch|minor]
+Usage: $0 [options] [patch|minor|major]
 
-Builds both an APK and an AAB for the current version (or bumps the minor
+Builds both an APK and an AAB for the current version (or bumps the minor or major
 version before building), tags it, publishes a GitHub release with both files,
 pushes the next patch version, then uploads the AAB to Google Play as a draft.
 
 Options:
   --patch         Release current version and bump patch version after release (default).
   --minor         Bump minor version before building/releasing, then bump patch version after release.
-  --bump TYPE     Set bump type to 'patch' or 'minor'.
+  --major         Bump major version before building/releasing, then bump patch version after release.
+  --bump TYPE     Set bump type to 'patch', 'minor', or 'major'. Also accepts --bump=TYPE.
   -h, --help      Show this help.
 
 Environment:
@@ -26,7 +27,7 @@ Environment:
   GIT_BRANCH      Branch to push the version bump to. Defaults to current branch.
   RELEASE_NOTES   Optional initial release notes text. Defaults to commit messages since the latest v* tag.
   RELEASE_EDITOR  Editor command for release notes. Defaults to VISUAL, EDITOR, or vi.
-  RELEASE_BUMP    Version bump type ('patch' or 'minor'). Defaults to patch.
+  RELEASE_BUMP    Version bump type ('patch', 'minor', or 'major'). Defaults to patch.
   PLAY_SERVICE_ACCOUNT_JSON  Path to a Google Play service-account key file.
   PLAY_TRACK      Google Play release track. Defaults to internal.
 EOF
@@ -75,47 +76,11 @@ edit_release_notes() {
   fi
 }
 
-preview_bump_version() {
-  node - "$1" <<'NODE'
-const fs = require('fs');
-
-const bumpType = process.argv[2] || 'patch';
-
-function bump(version, type) {
-  const match = version.match(/^(\d+)\.(\d+)\.(\d+)(.*)$/);
-  if (!match) {
-    throw new Error('Unsupported version format: ' + version);
-  }
-  const major = match[1];
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  const extra = match[4];
-
-  if (type === 'minor') {
-    return `${major}.${minor + 1}.0${extra}`;
-  }
-  if (type === 'patch') {
-    return `${major}.${minor}.${patch + 1}${extra}`;
-  }
-  throw new Error('Unsupported bump type: ' + type);
-}
-
-const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-const appJson = JSON.parse(fs.readFileSync('app.json', 'utf8'));
-
-if (packageJson.version !== appJson.expo.version) {
-  throw new Error(`package.json version (${packageJson.version}) does not match app.json expo.version (${appJson.expo.version})`);
-}
-
-console.log(bump(packageJson.version, bumpType));
-NODE
-}
-
 bump_version() {
-  node - "$1" <<'NODE'
+  node - "$1" "${2:-}" <<'NODE'
 const fs = require('fs');
 
-const bumpType = process.argv[2] || 'patch';
+const [bumpType, mode] = process.argv.slice(2);
 
 function bump(version, type) {
   const match = version.match(/^(\d+)\.(\d+)\.(\d+)(.*)$/);
@@ -127,6 +92,9 @@ function bump(version, type) {
   const patch = Number(match[3]);
   const extra = match[4];
 
+  if (type === 'major') {
+    return `${Number(major) + 1}.0.0${extra}`;
+  }
   if (type === 'minor') {
     return `${major}.${minor + 1}.0${extra}`;
   }
@@ -138,13 +106,18 @@ function bump(version, type) {
 
 const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const appJson = JSON.parse(fs.readFileSync('app.json', 'utf8'));
-const packageLock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
 
 if (packageJson.version !== appJson.expo.version) {
   throw new Error(`package.json version (${packageJson.version}) does not match app.json expo.version (${appJson.expo.version})`);
 }
 
 const nextVersion = bump(packageJson.version, bumpType);
+if (mode === 'preview') {
+  console.log(nextVersion);
+  process.exit(0);
+}
+
+const packageLock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
 packageJson.version = nextVersion;
 appJson.expo.version = nextVersion;
 packageLock.version = nextVersion;
@@ -161,18 +134,15 @@ NODE
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    patch|minor)
+    patch|minor|major)
       BUMP="$1"
       ;;
-    --patch)
-      BUMP="patch"
-      ;;
-    --minor)
-      BUMP="minor"
+    --patch|--minor|--major)
+      BUMP="${1#--}"
       ;;
     --bump)
       if [ "$#" -lt 2 ]; then
-        echo "--bump requires a type (patch|minor)." >&2
+        echo "--bump requires a type (patch|minor|major)." >&2
         exit 1
       fi
       BUMP="$2"
@@ -200,9 +170,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$BUMP" in
-  patch|minor) ;;
+  patch|minor|major) ;;
   *)
-    echo "Unknown version bump type: $BUMP (expected 'patch' or 'minor')" >&2
+    echo "Unknown version bump type: $BUMP (expected patch, minor, or major)" >&2
     usage
     exit 1
     ;;
@@ -230,10 +200,10 @@ if [ -z "$BRANCH" ]; then
   exit 1
 fi
 
-if [ "$BUMP" = "minor" ]; then
-  VERSION=$(preview_bump_version minor)
-else
+if [ "$BUMP" = "patch" ]; then
   VERSION=$(current_version)
+else
+  VERSION=$(bump_version "$BUMP" preview)
 fi
 TAG="v$VERSION"
 
@@ -250,8 +220,8 @@ if gh release view "$TAG" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "$BUMP" = "minor" ]; then
-  bump_version minor >/dev/null
+if [ "$BUMP" != "patch" ]; then
+  bump_version "$BUMP" >/dev/null
   git add package.json package-lock.json app.json
   git commit -m "Bump version to $VERSION"
 fi

@@ -20,7 +20,7 @@ The app uses Expo SDK 58 and React Native 0.88. Use Node.js 24.15 or newer on th
 | [build-release.sh](scripts/build-release.sh) | Builds both the production APK and Android App Bundle (AAB) and copies them to `build/artifacts/`. | None. |
 | [generate-icon.mjs](scripts/generate-icon.mjs) | Generates the app icon, adaptive icon, and splash screen PNGs in `assets/`. | None. |
 | [mirror-android-sdk.sh](scripts/mirror-android-sdk.sh) | Downloads the Android SDK and emulator packages into `sdk/android-sdk` and creates the API 36 virtual device if needed. | None. |
-| [release.sh](scripts/release.sh) | Builds and publishes a tagged GitHub release with both the APK and AAB, then commits and pushes the next patch version. | Version mode is `patch` (default) or `minor` (bumps the minor version before release). The mode can also be set with `--patch`, `--minor`, `--bump TYPE`, or `--bump=TYPE`. Use `-h` or `--help` for usage. |
+| [release.sh](scripts/release.sh) | Builds and publishes a tagged GitHub release with both the APK and AAB, commits and pushes the next patch version, then uploads the AAB to Google Play as a draft. | `--patch` (default) releases the current version. `--minor` or `--major` bumps that version before release. Positional modes, `--bump TYPE`, and `--bump=TYPE` also work. Use `--help` for usage. |
 | [run-application.sh](scripts/run-application.sh) | Builds and launches Aftertouch Test on a connected device or emulator, regenerating the native project when its inputs change. | None. |
 | [start-emulator.sh](scripts/start-emulator.sh) | Starts the Android emulator with the Xiaomi Mi 10T Pro screen profile and waits for Android to finish booting. | Optional `AVD_NAME` (defaults to `aftertouch_api36`). |
 
