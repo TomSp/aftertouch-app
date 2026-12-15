@@ -21,6 +21,7 @@ Expo-based Android app for discovering and controlling Aftertouch devices.
 - `src/app/device.tsx`: device status and control screen
 - `src/app/tunein.tsx`: TuneIn radio search and station-selection screen
 - `src/app/library.tsx` provides media-server discovery, Library browsing and playback, and Library root selection.
+- `src/app/favorites.tsx` opens, plays, and manages saved Library folders and songs.
 - `src/app/_layout.tsx`: shared navigation, status bar setup, safe-area provider, and header styling
 - `src/app/+not-found.tsx`: fallback route with home navigation
 
@@ -31,6 +32,7 @@ Expo-based Android app for discovering and controlling Aftertouch devices.
 - A device card opens `/device` with the device name and IP address.
 - The TuneIn button on `/device` opens `/tunein` with the selected device name and IP address.
 - The Library button on `/device` opens `/library` with the selected device name and IP address. Settings opens the same route with `select_root=true` for root selection.
+- The Favorites button beside Library on `/device` opens `/favorites` for the selected device.
 - The home screen exposes settings through a conventional gear icon in the top-right corner.
 - The shared header shows `assets/icon.png` at 40 × 40 dp on the left side.
 - The header-left app icon is clickable and navigates to `/`.
@@ -59,6 +61,7 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 ## Device Status and Controls
 
 - The device page displays the selected device name and IP address.
+- TuneIn, Library, and Favorites use equal-sized buttons in the Play card.
 - The Device page uses the available height on both portrait test profiles. Square preset tiles grow to fit the window width and available height, then the page distributes leftover height between sections. Larger text and very small windows can scroll when the controls reach their minimum size.
 - It reads status from the device at `http://<ip_address>:8090/now_playing`, volume from `http://<ip_address>:8090/volume`, and presets from `http://<ip_address>:8090/presets`.
 - It displays the source, track/station, artist, volume, mute state, and configured presets when returned by the device. The status box always reserves a second and third text row. For `stored_music`, the second row is `Track` and the third is `Artist`; both are single-line fields. If the artist is empty and the title contains a hyphen, the text before the first hyphen is displayed as the artist and the text after it as the track. For `intune` (or the API spelling `tunein`), the second row is labeled `Station` and the third row is empty. For `STANDBY`, both rows are empty.
@@ -93,6 +96,14 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 | Other non-directory entry | Shows its name and type when available, with no browse or playback action. |
 
 The service supplies the entry names. The server-root fixture lists `Browse Folders`, `Music`, `Pictures`, and `Video`. The Music fixture lists `Album`, `All Music`, `Artist`, `Folders`, `Genre`, `Playlists`, and `Recently Added`. The fixture represents `All Music` as a playable track and the other Music entries as folders.
+
+### Favorites
+
+- In playback mode, tap the star on a folder or playable song row. A filled star indicates a saved favorite. Tap it again to remove the item. The confirmation offers `Undo` for either action and links to Favorites when adding an item.
+- Favorites are shared between devices using the same Aftertouch source. The app stores the ordered list by Library browse path in AsyncStorage under `aftertouch.library.favorites.<source>`. New favorites appear at the top.
+- Open a saved folder by tapping its row. The Library's `Back` button follows the original folder breadcrumbs and restores the previous scroll offsets. For older favorites, the app uses the device's saved breadcrumbs when it can match the folder, otherwise it opens the configured root or the media server when going back. Tap the Library header or use system Back to return to Favorites at its previous scroll position. This shortcut keeps the regular Library's saved location. Use Play to start a saved song or a folder with playable tracks on the selected device. The app saves the parent folder name when starring an item and shows it beneath songs and playable folders in Favorites. Songs include any available artist and album.
+- Favorites uses the Library's saved folder classifications for the selected device, so known playable folders show Play immediately. It refreshes saved folders in the background and updates Play when their contents change. A temporary refresh failure preserves the last known result. If fetching a saved folder or playing a saved item reports that it no longer exists, the list shows `Unavailable` and keeps the entry. The app remembers a missing song for the selected device until playback succeeds again.
+- Tap a filled star in Favorites to remove that entry. Use `Undo` to restore it to its original position. Drag the three-dot handle to reorder a row. The handles also expose Move up and Move down actions to screen readers.
 
 ### Cover art
 
@@ -163,7 +174,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 
 ## Testing
 
-- Home, Device, Library, and TuneIn screen tests run with both portrait viewport profiles in `tests/deviceViewports.tsx`. The OPPO A16 (CPH2269) uses a 360 × 800 dp frame and a 48 dp bottom inset for three-button navigation. The Xiaomi Mi 10T Pro (apollon) uses a 393 × 873 dp frame and a zero bottom inset for a hidden navigation bar. Both profiles use a 24 dp test status-bar inset. [OPPO specifications](https://www.oppo.com/en/smartphones/series-a/a16/specs/) · [OPPO Android density](https://www.deviceinfo.app/devices/oppo/a16/) · [Xiaomi display dimensions](https://yesviz.com/devices/xiaomi-mi-10t-pro/) · [Android system bar dimensions](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-11.0.0_r1/core/res/res/values/dimens.xml#L32-L49)
+- Home, Device, Library, Favorites, and TuneIn screen tests run with both portrait viewport profiles in `tests/deviceViewports.tsx`. The OPPO A16 (CPH2269) uses a 360 × 800 dp frame and a 48 dp bottom inset for three-button navigation. The Xiaomi Mi 10T Pro (apollon) uses a 393 × 873 dp frame and a zero bottom inset for a hidden navigation bar. Both profiles use a 24 dp test status-bar inset. [OPPO specifications](https://www.oppo.com/en/smartphones/series-a/a16/specs/) · [OPPO Android density](https://www.deviceinfo.app/devices/oppo/a16/) · [Xiaomi display dimensions](https://yesviz.com/devices/xiaomi-mi-10t-pro/) · [Android system bar dimensions](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-11.0.0_r1/core/res/res/values/dimens.xml#L32-L49)
 - The regular Device screen tests use Yoga to check that the populated page fills both viewports, enlarges presets and section gaps, and keeps the playback controls above the navigation padding. They also check that the preset tiles shrink when the available height decreases.
 - Home device loading is covered by `tests/index.test.tsx`.
 - The test uses `test-data/setup-devices.json` as the mocked `GET /setup/devices` response.
@@ -171,6 +182,7 @@ The search and navigation fixtures are stored in `test-data/tunein-search.json` 
 - The device API fixtures represent the `/now_playing`, `/volume`, and `/presets` responses, plus the documented `/key` success response. TuneIn fixtures are stored in `test-data/tunein-search.json` and `test-data/tunein-navigate.json`.
 - It verifies that only fixture devices with a non-empty `device_serial_number` are rendered with their `name` and `ip_address`, and that the configured API URI is requested.
 - `tests/library.test.tsx` covers media-server discovery, folder navigation and Back scroll restoration, track and folder playback, restored browse locations, cached playability, and searching for and restoring a saved cover. Fixtures are `test-data/list-media-servers.xml`, `test-data/library-root-browse.json`, and `test-data/library-music-browse.json`.
+- The Library tests also cover starring and undo, Favorites playback on another device using the same source, folder shortcuts, reordering and removal, and retention and recovery of unavailable songs.
 - Run the test suite with `npm test -- --runInBand`.
 - Run `npm test -- --runInBand tests/release.test.js` to verify patch, minor, and major releases with a temporary Git repository and local remote. The tests simulate the Android build, GitHub release, and Google Play upload.
 

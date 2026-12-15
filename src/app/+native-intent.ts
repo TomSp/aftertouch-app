@@ -44,6 +44,7 @@ export async function redirectSystemPath({path, initial}: {path: string; initial
             name: target.deviceName,
             shared_cover: String(++nextShareRouteId)
         });
+        if (target.favoriteRoot) params.set('favorite', encodeURIComponent(target.favoriteRoot));
         return '/library?' + params;
     } catch {
         if (shareIntent) Alert.alert('Amazon cover art', 'Unable to open the shared link.');

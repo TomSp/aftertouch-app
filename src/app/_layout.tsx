@@ -29,6 +29,7 @@ export default function RootLayout() {
                 <Stack.Screen name="device" options={{title: 'Device'}}/>
                 <Stack.Screen name="tunein" options={{title: 'TuneIn'}}/>
                 <Stack.Screen name="library" options={{title: 'Library'}}/>
+                <Stack.Screen name="favorites" options={{title: 'Favorites'}}/>
             </Stack>
         </SafeAreaProvider>
     );

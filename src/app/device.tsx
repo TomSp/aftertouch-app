@@ -391,22 +391,29 @@ export default function DeviceScreen() {
                         ))}
                     </View> : <Text style={styles.message}>No configured presets.</Text>}
                     <View testID="device-sources" style={styles.libraryRow} onLayout={(event) => measureSection('sources', event)}>
-                        <Link
-                            href={('/tunein?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never}
-                            asChild
-                        >
-                            <Pressable accessibilityLabel="TuneIn" disabled={busy} style={styles.button}>
-                                <Text style={styles.buttonText}>TuneIn</Text>
-                            </Pressable>
-                        </Link>
-                        <Link
-                            href={('/library?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never}
-                            asChild
-                        >
-                            <Pressable accessibilityLabel="Library" disabled={busy} style={styles.button}>
-                                <Text style={styles.buttonText}>Library</Text>
-                            </Pressable>
-                        </Link>
+                        <View style={styles.sourceLinks}>
+                            <Link
+                                href={('/tunein?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never}
+                                asChild
+                            >
+                                <Pressable accessibilityLabel="TuneIn" testID="device-source-tunein" disabled={busy} style={sourceLinkButtonStyle}>
+                                    <Text style={[styles.buttonText, styles.sourceLinkText]}>TuneIn</Text>
+                                </Pressable>
+                            </Link>
+                            <Link
+                                href={('/library?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never}
+                                asChild
+                            >
+                                <Pressable accessibilityLabel="Library" testID="device-source-library" disabled={busy} style={sourceLinkButtonStyle}>
+                                    <Text style={[styles.buttonText, styles.sourceLinkText]}>Library</Text>
+                                </Pressable>
+                            </Link>
+                            <Link href={('/favorites?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never} asChild>
+                                <Pressable accessibilityLabel="Favorites" testID="device-source-favorites" disabled={busy} style={sourceLinkButtonStyle}>
+                                    <Text style={[styles.buttonText, styles.sourceLinkText]}>Favorites</Text>
+                                </Pressable>
+                            </Link>
+                        </View>
                         <Pressable accessibilityLabel="Bluetooth" disabled={busy} onPress={() => void selectBluetooth()} style={styles.sourceIconButton}>
                             <Text style={styles.bluetoothIcon}>ᛒ</Text>
                         </Pressable>
@@ -482,6 +489,7 @@ const styles = StyleSheet.create({
     presetImage: {width: '100%', height: '100%'},
     presetFallback: {color: '#ffffff', fontSize: 13, lineHeight: 16, textAlign: 'center', padding: 6},
     libraryRow: {alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+    sourceLinks: {flexBasis: 216, flexDirection: 'row', flexGrow: 1, flexShrink: 1, gap: 8},
     volumeHeader: {minHeight: 32, justifyContent: 'center', position: 'relative'},
     volume: {color: '#ffffff', fontSize: 28, fontWeight: '700', left: 0, position: 'absolute', right: 0, textAlign: 'center'},
     volumeControls: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, flexDirection: 'row', gap: 4, overflow: 'hidden', paddingHorizontal: 4},
@@ -490,6 +498,8 @@ const styles = StyleSheet.create({
     volumeButtonText: {color: '#111111', fontSize: 28, fontWeight: '700', lineHeight: 32},
     controls: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
     button: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, justifyContent: 'center', minHeight: 48, paddingHorizontal: 16},
+    sourceLinkButton: {flexBasis: 0, flexGrow: 1, paddingHorizontal: 6},
+    sourceLinkText: {fontSize: 14, textAlign: 'center'},
     transportButton: {flexBasis: 48, flexGrow: 1, minWidth: 48, paddingHorizontal: 8},
     buttonText: {color: '#111111', fontSize: 15, fontWeight: '600', lineHeight: 20},
     sourceIconButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, height: 48, justifyContent: 'center', marginLeft: 'auto', width: 48},
@@ -497,3 +507,5 @@ const styles = StyleSheet.create({
     buttonDisabled: {backgroundColor: '#4b5563'},
     buttonTextDisabled: {color: '#9ca3af'}
 });
+
+const sourceLinkButtonStyle = StyleSheet.flatten([styles.button, styles.sourceLinkButton]);

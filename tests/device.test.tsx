@@ -41,11 +41,15 @@ jest.mock('react-native-volume-manager', () => ({
     }
 }));
 
-jest.mock('expo-router', () => ({
-    Link: ({children}: {children: React.ReactNode}) => children,
-    Stack: {Screen: () => null},
-    useLocalSearchParams: () => ({ip_address: '192.168.1.187', name: 'EZ SoundTouch'})
-}));
+jest.mock('expo-router', () => {
+    const {Slot} = jest.requireActual('expo-router/build/ui/Slot');
+    return {
+        Link: ({asChild, children}: {asChild?: boolean; children: React.ReactNode}) =>
+            asChild ? <Slot>{children}</Slot> : children,
+        Stack: {Screen: () => null},
+        useLocalSearchParams: () => ({ip_address: '192.168.1.187', name: 'EZ SoundTouch'})
+    };
+});
 
 function response(text: string) {
     return {ok: true, text: async () => text};
@@ -99,6 +103,10 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
 
         const {width} = metrics.frame;
         const initial = await measureDeviceLayout(screen.toJSON(), width);
+        const tuneIn = initial.regions['device-source-tunein'];
+        expect(initial.regions['device-source-library']).toEqual(tuneIn);
+        expect(initial.regions['device-source-favorites']).toEqual(tuneIn);
+        expect(tuneIn.width).toBeGreaterThanOrEqual(48);
         const nativeToolbarHeight = 56;
         const availableHeight = metrics.frame.height - metrics.insets.top - nativeToolbarHeight;
         const reportLayout = async (id: string, layoutWidth: number, layoutHeight: number) => {
@@ -138,6 +146,7 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
         expect(screen.getByLabelText('Next track')).toBeDisabled();
         expect(screen.getByLabelText('TuneIn')).toBeTruthy();
         expect(screen.getByLabelText('Library')).toBeTruthy();
+        expect(screen.getByLabelText('Favorites')).toBeTruthy();
         expect(screen.getByLabelText('Bluetooth')).toBeTruthy();
         expect(screen.getByText('25')).toBeTruthy();
         expect(screen.getByLabelText('Preset 1: 94.3 RS2')).toBeTruthy();

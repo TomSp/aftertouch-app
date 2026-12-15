@@ -6,6 +6,7 @@ import {fetch as fetchWithoutRedirect} from 'expo/fetch';
 import {clearSharedPayloads, getSharedPayloads} from 'expo-sharing';
 import {Alert, Image, Linking, Platform} from 'react-native';
 import {redirectSystemPath} from '../src/app/+native-intent';
+import FavoritesScreen from '../src/app/favorites';
 import LibraryScreen from '../src/app/library';
 import {deviceViewports, renderOnDevice} from './deviceViewports';
 
@@ -13,6 +14,9 @@ const mediaServersResponse = fs.readFileSync('test-data/list-media-servers.xml',
 const rootBrowseResponse = fs.readFileSync('test-data/library-root-browse.json', 'utf8');
 const musicBrowseResponse = fs.readFileSync('test-data/library-music-browse.json', 'utf8');
 const mockBack = jest.fn();
+const mockPush = jest.fn();
+const mockFollowLink = jest.fn();
+let mockFavoritePath: string | undefined;
 let mockDeviceIp = '192.168.1.187';
 let mockSharedCoverId: string | undefined;
 const sharedCoverKey = 'aftertouch.library.covers';
@@ -41,11 +45,18 @@ jest.mock('expo-file-system', () => ({
 jest.mock('expo/fetch', () => ({fetch: jest.fn()}));
 jest.mock('expo-sharing', () => ({clearSharedPayloads: jest.fn(), getSharedPayloads: jest.fn()}));
 
-jest.mock('expo-router', () => ({
-    Stack: {Screen: ({options}: {options?: {headerTitle?: () => React.ReactNode}}) => options?.headerTitle?.() ?? null},
-    useLocalSearchParams: () => ({ip_address: mockDeviceIp, name: 'EZ SoundTouch', shared_cover: mockSharedCoverId}),
-    useRouter: () => ({back: mockBack})
-}));
+jest.mock('expo-router', () => {
+    const {Text} = jest.requireActual('react-native');
+    return {
+        Link: ({children, href, dismissTo}: {children: React.ReactNode; href: string; dismissTo?: boolean}) => (
+            <Text role="link" onPress={() => mockFollowLink(href, dismissTo)}>{children}</Text>
+        ),
+        Stack: {Screen: ({options}: {options?: {headerTitle?: () => React.ReactNode}}) => options?.headerTitle?.() ?? null},
+        useLocalSearchParams: () => ({ip_address: mockDeviceIp, name: 'EZ SoundTouch', shared_cover: mockSharedCoverId, favorite: mockFavoritePath}),
+        useFocusEffect: (callback: React.EffectCallback) => jest.requireActual('react').useEffect(callback, [callback]),
+        useRouter: () => ({back: mockBack, push: mockPush})
+    };
+});
 
 describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
     const renderLibrary = () => renderOnDevice(<LibraryScreen/>, metrics);
@@ -54,11 +65,13 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
         jest.clearAllMocks();
         mockDeviceIp = '192.168.1.187';
         mockSharedCoverId = undefined;
+        mockFavoritePath = undefined;
         mockCoverFiles.clear();
         jest.mocked(getSharedPayloads).mockReturnValue([]);
         jest.spyOn(console, 'info').mockImplementation(() => undefined);
         (AsyncStorage.getItem as jest.Mock).mockImplementation((key: string) => Promise.resolve(key.startsWith('aftertouch.library.state.') || key === 'aftertouch.library.root' ? null : 'http://azsound.home.spengler.berlin:8000'));
         jest.mocked(AsyncStorage.mergeItem).mockResolvedValue(undefined);
+        jest.mocked(AsyncStorage.setItem).mockReset().mockResolvedValue(undefined);
         jest.mocked(AsyncStorage.getAllKeys).mockResolvedValue([]);
         jest.mocked(AsyncStorage.multiGet).mockResolvedValue([]);
         global.fetch = jest.fn().mockImplementation(async (uri: string, options?: RequestInit) => {
@@ -333,10 +346,13 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
         expect(await reopened.findByLabelText('Folder cover art')).toHaveProp('source', {uri: coverUrl});
     });
 
-    it.each(['running', 'restarted', 'remounted during lookup'])('automatically previews an Android Amazon share when the app is %s', async (appState) => {
+    it.each(['running', 'restarted', 'remounted during lookup', 'restarted from a favorite'])('automatically previews an Android Amazon share when the app is %s', async (appState) => {
         const platform = jest.replaceProperty(Platform, 'OS', 'android');
         const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-        const {path} = JSON.parse(savedMusicState) as {path: string};
+        const {path, breadcrumbs} = JSON.parse(savedMusicState) as {path: string; breadcrumbs: {path: string; name: string}[]};
+        const favoriteRoot = appState === 'restarted from a favorite' ? breadcrumbs[1].path : undefined;
+        const restarting = appState === 'restarted' || !!favoriteRoot;
+        mockFavoritePath = favoriteRoot;
         const album = 'Alle meine Weihnachtslieder';
         const short = 'https://amzn.eu/d/0aaAZhyD';
         const product = 'https://www.amazon.de/dp/B08WTZR96Z';
@@ -351,7 +367,10 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
             jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
                 if (key === amazonTargetKey) return target;
                 if (key === sharedCoverKey) return JSON.stringify({[path]: {checkedAt: Date.now()}});
-                if (key.startsWith('aftertouch.library.state.')) return savedMusicState;
+                if (favoriteRoot && key.startsWith('aftertouch.library.favorites.')) {
+                    return JSON.stringify([{path: favoriteRoot, name: 'TomsArcher', isDir: true, image: '', details: ''}]);
+                }
+                if (key.startsWith('aftertouch.library.state.')) return favoriteRoot ? null : savedMusicState;
                 return key === 'aftertouch.source' ? 'http://azsound.home.spengler.berlin:8000' : null;
             });
             jest.mocked(getSharedPayloads).mockReturnValueOnce([{shareType: 'text', value: album + '\n' + short}]);
@@ -369,13 +388,14 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
                 .mockResolvedValueOnce(new Response('<img id="landingImage" src="' + coverUrl + '">') as Awaited<ReturnType<typeof fetchWithoutRedirect>>);
 
             let screen = await renderLibrary();
+            if (favoriteRoot) await fireEvent.press(await screen.findByLabelText('Browse Music'));
             await fireEvent.press(await screen.findByRole('button', {name: 'Find cover art'}));
             await fireEvent.changeText(screen.getByLabelText('Album title'), album);
             await fireEvent.press(screen.getByRole('button', {name: 'Search Amazon.de for Audio CDs'}));
             expect(openURL).toHaveBeenCalledWith(expect.stringContaining('Alle+meine+Weihnachtslieder+Audio-CD'));
             expect(JSON.parse(target ?? '{}')).toMatchObject({deviceId: mockDeviceIp, album, path});
 
-            if (appState !== 'restarted') {
+            if (!restarting) {
                 await act(async () => {
                     expect(await redirectSystemPath({path: 'aftertouch://expo-sharing', initial: false})).toBeNull();
                 });
@@ -387,12 +407,15 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
                 }
                 await screen.unmount();
                 const url = await redirectSystemPath({
-                    path: appState === 'restarted' ? 'aftertouch://expo-sharing' : 'aftertouch:///',
+                    path: restarting ? 'aftertouch://expo-sharing' : 'aftertouch:///',
                     initial: true
                 });
                 const route = new URL(url ?? '', 'aftertouch://app');
                 expect(route.pathname).toBe('/library');
                 expect(route.searchParams.get('ip_address')).toBe(mockDeviceIp);
+                const favoriteParam = route.searchParams.get('favorite');
+                mockFavoritePath = favoriteParam ? decodeURIComponent(favoriteParam) : undefined;
+                expect(mockFavoritePath).toBe(favoriteRoot);
                 mockSharedCoverId = route.searchParams.get('shared_cover') ?? undefined;
                 screen = await renderLibrary();
             }
@@ -456,6 +479,182 @@ describe.each(deviceViewports)('LibraryScreen on $name', ({metrics}) => {
         expect(AsyncStorage.setItem).toHaveBeenCalledWith(
             sharedCoverKey, JSON.stringify({[path]: releaseId, [otherPath]: {checkedAt}})
         );
+    });
+
+    it('saves Library favorites and opens, reorders, and removes them directly in Favorites', async () => {
+        const source = 'http://azsound.home.spengler.berlin:8000';
+        const favoritesKey = 'aftertouch.library.favorites.' + source;
+        const saved = new Map<string, string>([['aftertouch.source', source]]);
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => saved.get(key) ?? null);
+        jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => { saved.set(key, value); });
+
+        const library = await renderLibrary();
+        await fireEvent.press(await library.findByLabelText('Browse TomsArcher'));
+        const musicStar = await library.findByRole('button', {name: 'Add Music to Favorites'});
+        await waitFor(() => expect(musicStar).toBeEnabled());
+        await fireEvent.press(musicStar);
+        expect(await library.findByText('Added to Favorites')).toBeTruthy();
+        await fireEvent.press(library.getByRole('link', {name: 'Favorites'}));
+        expect(mockFollowLink).toHaveBeenCalledWith('/favorites?ip_address=' + mockDeviceIp + '&name=EZ%20SoundTouch', true);
+        await fireEvent.press(library.getByRole('button', {name: 'Undo'}));
+        expect(await library.findByRole('button', {name: 'Add Music to Favorites'})).toBeEnabled();
+        expect(JSON.parse(saved.get(favoritesKey)!)).toEqual([]);
+
+        await fireEvent.scroll(library.getByTestId('library-list'), {nativeEvent: {contentOffset: {x: 0, y: 120}}});
+        await fireEvent.press(await library.findByRole('button', {name: 'Add Music to Favorites'}));
+        expect(await library.findByRole('button', {name: 'Remove Music from Favorites'})).toBeEnabled();
+        const [savedFolder] = JSON.parse(saved.get(favoritesKey)!);
+        const {breadcrumbs} = JSON.parse(savedMusicState);
+        expect(savedFolder.breadcrumbs).toEqual([
+            {...breadcrumbs[0], scrollOffset: 0},
+            {...breadcrumbs[1], scrollOffset: 120}
+        ]);
+        await fireEvent.press(library.getByLabelText('Browse Music'));
+        const trackStar = await library.findByRole('button', {name: 'Add All Music to Favorites'});
+        expect(library.queryByRole('button', {name: 'Remove Music from Favorites'})).toBeNull();
+        await fireEvent.press(trackStar);
+        expect(await library.findByRole('button', {name: 'Remove All Music from Favorites'})).toBeEnabled();
+        expect(JSON.parse(saved.get(favoritesKey)!).map(({name}: {name: string}) => name)).toEqual(['All Music', 'Music']);
+        await library.unmount();
+
+        mockDeviceIp = '192.168.1.188';
+        const fetchLibrary = jest.mocked(global.fetch).getMockImplementation()!;
+        jest.mocked(global.fetch).mockImplementation((url, options) => options?.signal && String(url).includes('location=1&type=dir')
+            ? Promise.resolve(new Response(musicBrowseResponse))
+            : fetchLibrary(url, options));
+        const favorites = await renderOnDevice(<FavoritesScreen/>, metrics);
+        const folder = await favorites.findByRole('button', {name: 'Browse Music'});
+        expect(await favorites.findByRole('button', {name: 'Play Music'})).toBeEnabled();
+        expect(within(folder).getByText('TomsArcher')).toBeTruthy();
+        await fireEvent.press(folder);
+        expect(mockPush).toHaveBeenCalledWith({pathname: '/library', params: {
+            ip_address: mockDeviceIp, name: 'EZ SoundTouch', favorite: encodeURIComponent(JSON.parse(savedMusicState).path)
+        }});
+
+        expect(favorites.queryByRole('button', {name: 'Edit'})).toBeNull();
+        await fireEvent(favorites.getByRole('adjustable', {name: 'Reorder Music'}), 'accessibilityAction', {nativeEvent: {actionName: 'decrement'}});
+        await waitFor(() => expect(JSON.parse(saved.get(favoritesKey)!).map(({name}: {name: string}) => name)).toEqual(['Music', 'All Music']));
+        await fireEvent.press(favorites.getByRole('button', {name: 'Remove Music from Favorites'}));
+        expect(await favorites.findByText('Removed from Favorites')).toBeTruthy();
+        expect(favorites.queryByRole('link', {name: 'Favorites'})).toBeNull();
+        expect(favorites.queryByRole('button', {name: 'Browse Music'})).toBeNull();
+        await fireEvent.press(favorites.getByRole('button', {name: 'Undo'}));
+        const restoredStar = await favorites.findByRole('button', {name: 'Remove Music from Favorites'});
+        expect(JSON.parse(saved.get(favoritesKey)!).map(({name}: {name: string}) => name)).toEqual(['Music', 'All Music']);
+        await fireEvent.press(restoredStar);
+        await waitFor(() => expect(favorites.queryByRole('button', {name: 'Remove Music from Favorites'})).toBeNull());
+        expect(favorites.queryByRole('button', {name: 'Browse Music'})).toBeNull();
+        expect(favorites.getByText('Music')).toBeTruthy();
+
+        await fireEvent.press(favorites.getByRole('button', {name: 'Play All Music'}));
+        expect(global.fetch).toHaveBeenCalledWith(source + '/api/control/devices/' + mockDeviceIp + '/library/play', expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({account: '4d696e69-444c-164e-9d41-50c7bfbaf54a/0', location: '1$4', type: 'track', name: 'All Music'})
+        }));
+        expect(mockBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('plays favorite folders using the Library cache and updates Play after refreshing', async () => {
+        const source = 'http://azsound.home.spengler.berlin:8000';
+        const libraryUrl = source + '/api/control/devices/' + mockDeviceIp + '/library';
+        const cacheKey = 'aftertouch.library.contents.' + libraryUrl;
+        const {path} = JSON.parse(savedMusicState) as {path: string};
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === 'aftertouch.library.favorites.' + source) {
+                return JSON.stringify([{path, name: 'Music', isDir: true, image: '', details: ''}]);
+            }
+            if (key === cacheKey) return JSON.stringify({[path]: {contents: 'tracks', checkedAt: Date.now()}});
+            return key === 'aftertouch.source' ? source : null;
+        });
+
+        let finishRefresh!: (response: Response) => void;
+        const refresh = new Promise<Response>((resolve) => { finishRefresh = resolve; });
+        const fetchLibrary = jest.mocked(global.fetch).getMockImplementation()!;
+        jest.mocked(global.fetch).mockImplementation((uri, options) => options?.signal ? refresh : fetchLibrary(uri, options));
+
+        const favorites = await renderOnDevice(<FavoritesScreen/>, metrics);
+        await fireEvent.press(await favorites.findByRole('button', {name: 'Play Music'}));
+        expect(global.fetch).toHaveBeenCalledWith(libraryUrl + '/play', expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({account: '4d696e69-444c-164e-9d41-50c7bfbaf54a/0', location: '1', type: 'dir', name: 'Music'})
+        }));
+        expect(mockBack).toHaveBeenCalledTimes(1);
+
+        await act(() => finishRefresh(Response.json({success: true, data: {entries: []}})));
+        expect(favorites.queryByRole('button', {name: 'Play Music'})).toBeNull();
+        expect(favorites.getByRole('button', {name: 'Browse Music'})).toBeEnabled();
+        const [storedKey, storedValue] = jest.mocked(AsyncStorage.mergeItem).mock.lastCall!;
+        expect(storedKey).toBe(cacheKey);
+        expect(JSON.parse(storedValue)).toEqual({[path]: {contents: 'empty', checkedAt: expect.any(Number)}});
+    });
+
+    it.each(['favorite', 'saved Library', 'configured root', 'media server'])('restores favorite folder navigation from the %s', async (origin) => {
+        const source = 'http://azsound.home.spengler.berlin:8000';
+        const {path, breadcrumbs} = JSON.parse(savedMusicState) as {path: string; breadcrumbs: {path: string; name: string}[]};
+        const levels = breadcrumbs.map((level, index) => ({...level, scrollOffset: index === 1 ? 120 : 0}));
+        mockFavoritePath = path;
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === 'aftertouch.library.favorites.' + source) {
+                return JSON.stringify([{path, name: 'Music', isDir: true, image: '', details: '',
+                    breadcrumbs: origin === 'favorite' ? levels : undefined}]);
+            }
+            if (origin === 'saved Library' && key.startsWith('aftertouch.library.state.')) {
+                return JSON.stringify({path, breadcrumbs: levels});
+            }
+            if (origin === 'configured root' && key === 'aftertouch.library.root') {
+                return JSON.stringify({path: breadcrumbs[1].path, name: 'TomsArcher'});
+            }
+            return key === 'aftertouch.source' ? source : null;
+        });
+
+        const library = await renderLibrary();
+        expect(await library.findByLabelText('Browse Album')).toBeTruthy();
+        expect(library.queryByText('Back to Favorites')).toBeNull();
+        await fireEvent.press(library.getByRole('button', {name: 'Back'}));
+        expect(await library.findByLabelText('Browse Music')).toBeTruthy();
+        expect(library.getByTestId('library-list')).toHaveProp('contentOffset', {
+            x: 0, y: origin === 'favorite' || origin === 'saved Library' ? 120 : 0
+        });
+        expect(mockBack).not.toHaveBeenCalled();
+        if (origin !== 'configured root') {
+            await fireEvent.press(library.getByRole('button', {name: 'Back'}));
+            expect(await library.findByLabelText('Browse TomsArcher')).toBeTruthy();
+        }
+        expect(library.queryByRole('button', {name: 'Back'})).toBeNull();
+        await fireEvent.press(library.getByRole('button', {name: 'Back to Favorites'}));
+        expect(mockBack).toHaveBeenCalledTimes(1);
+        expect(AsyncStorage.setItem).not.toHaveBeenCalledWith(expect.stringMatching(/^aftertouch\.library\.state\./), expect.anything());
+    });
+
+    it('retains a deleted favorite and labels it unavailable when playback reports it missing', async () => {
+        const source = 'http://azsound.home.spengler.berlin:8000';
+        const path = '/browse?account=server%2F0&location=song&type=track';
+        const favoritesKey = 'aftertouch.library.favorites.' + source;
+        const entry = {path, name: 'Song', isDir: false, image: '', details: 'Artist · Album'};
+        let stored = JSON.stringify([entry]);
+        jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+            if (key === favoritesKey) return stored;
+            return key === 'aftertouch.source' ? source : null;
+        });
+        jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+            if (key === favoritesKey) stored = value;
+        });
+        jest.mocked(global.fetch).mockResolvedValueOnce(new Response(null, {status: 404}));
+
+        const favorites = await renderOnDevice(<FavoritesScreen/>, metrics);
+        await fireEvent.press(await favorites.findByRole('button', {name: 'Play Song'}));
+        expect(await favorites.findByText('Unavailable')).toBeTruthy();
+        expect(favorites.getByText('Artist · Album')).toBeTruthy();
+        expect(mockBack).not.toHaveBeenCalled();
+        expect(favorites.getByRole('button', {name: 'Remove Song from Favorites'})).toBeEnabled();
+        await waitFor(() => expect(JSON.parse(stored)).toEqual([{...entry, unavailableOn: [mockDeviceIp]}]));
+        await favorites.unmount();
+
+        const reopened = await renderOnDevice(<FavoritesScreen/>, metrics);
+        expect(await reopened.findByText('Unavailable')).toBeTruthy();
+        await fireEvent.press(reopened.getByRole('button', {name: 'Play Song'}));
+        await waitFor(() => expect(JSON.parse(stored)).toEqual([entry]));
+        expect(mockBack).toHaveBeenCalledTimes(1);
     });
 
     it('previews cover art on long press from the list and the open folder', async () => {

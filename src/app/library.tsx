@@ -1,95 +1,28 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {Stack, useLocalSearchParams, useRouter} from 'expo-router';
+import {Link, Stack, useLocalSearchParams, useRouter} from 'expo-router';
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {ActivityIndicator, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import CoverArtPicker from '../CoverArtPicker';
+import {FavoriteNotice, FavoriteStar, useFavoriteChanges} from '../FavoriteControls';
 import {forgetAmazonCoverTarget, rememberAmazonCoverTarget, restoreAmazonCoverTarget, subscribeToAmazonCoverShares, type AmazonCoverShare} from '../amazonCoverShare';
 import {cleanCoverSearchText, findFolderCover} from '../coverArt';
 import {folderCoverUri, restoreFolderCovers, shouldLookUpFolderCover, storeFolderCover, type FolderCover} from '../libraryCovers';
-import {LIBRARY_STATE_KEY_PREFIX} from '../libraryState';
+import {getPlaybackTarget, isPlayableTrack, libraryEndpoint, parseLibraryItems, playLibraryItem, requestText, type LibraryItem, type PlaybackTarget} from '../libraryApi';
+import {loadFavorites, useLibraryFavorites, type LibraryFavorite} from '../libraryFavorites';
+import {cacheFolderContents, restoreFolderContents, type FolderClassification} from '../libraryFolderContents';
+import {isLibraryBreadcrumbs, isLibraryBrowsePath, LIBRARY_STATE_KEY_PREFIX, type LibraryBreadcrumb} from '../libraryState';
 
-type LibraryItem = {
-    path: string;
-    name: string;
-    subtitle: string;
-    image: string;
-    playable: boolean;
-    isDir: boolean;
-    type?: string;
-    mediaServerId?: string;
-    album?: string;
-    albumArtist?: string;
-};
-
-type LibraryBreadcrumb = {
-    path: string;
-    name: string;
-    image?: string;
-    scrollOffset?: number;
-};
-
-type PlaybackTarget = {
-    account: string;
-    location: string;
-    type: string;
-    name: string;
-};
-
-type FolderContents = 'tracks' | 'empty' | 'other';
-type FolderClassification = {contents: FolderContents; checkedAt: number};
 type CoverSearch = {path: string; album: string; artist: string; amazonShare?: AmazonCoverShare};
-
-type LibraryResponse = {
-    success?: boolean;
-    data?: {
-        bmx_sections?: Array<{
-            items?: LibraryResponseItem[];
-        }>;
-        entries?: LibraryEntry[];
-    };
-    items?: LibraryResponseItem[];
-};
-
-type LibraryEntry = {
-    name?: string;
-    type?: string;
-    location?: string;
-    sourceAccount?: string;
-    playable?: boolean;
-    isDir?: boolean;
-    album?: string;
-    albumArtist?: string;
-    imageUrl?: string;
-    image?: string;
-};
-
-type LibraryResponseItem = {
-    name?: string;
-    title?: string;
-    subtitle?: string;
-    description?: string;
-    imageUrl?: string;
-    image?: string;
-    path?: string;
-    _links?: {
-        bmx_navigate?: { href?: string };
-        navigate?: { href?: string };
-    };
-};
+type SavedLibraryLocation = {path?: string; breadcrumbs?: LibraryBreadcrumb[]};
 
 const SOURCE_STORAGE_KEY = 'aftertouch.source';
 const LIBRARY_ROOT_STORAGE_KEY = 'aftertouch.library.root';
-const FOLDER_CONTENTS_KEY_PREFIX = 'aftertouch.library.contents.';
 const FOLDER_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const FOLDER_CHECK_CONCURRENCY = 2;
 
 function parameter(value: string | string[] | undefined) {
     return Array.isArray(value) ? value[0] ?? '' : value ?? '';
-}
-
-function cleanNavigatePath(path: string) {
-    return path.replace(/^\/v1(?=\/|$)/, '');
 }
 
 function xmlAttribute(xml: string, tag: string, attribute: string) {
@@ -126,66 +59,6 @@ function parseMediaServers(payload: string): LibraryItem[] {
     return servers;
 }
 
-function parseLibraryItems(payload: string): LibraryItem[] {
-    const response = JSON.parse(payload) as LibraryResponse | null;
-    if (!response || response.success === false || !(
-        Array.isArray(response.data?.entries) || Array.isArray(response.data?.bmx_sections) || Array.isArray(response.items)
-    )) {
-        throw new Error('Unable to read library contents.');
-    }
-
-    const entries = response.data?.entries ?? [];
-    if (entries.length > 0) {
-        return entries.flatMap((entry) => {
-            const account = entry.sourceAccount ?? '';
-            const location = entry.location ?? '';
-            const name = entry.name?.trim() ?? '';
-            const image = entry.imageUrl ?? entry.image;
-            if (!account || !location || !name) {
-                return [];
-            }
-
-            return [{
-                path: '/browse?account=' + encodeURIComponent(account) + '&location=' + encodeURIComponent(location) + '&type=' + encodeURIComponent(entry.type ?? ''),
-                name,
-                subtitle: entry.isDir ? '' : entry.type ?? '',
-                image: typeof image === 'string' ? image : '',
-                playable: entry.playable === true,
-                isDir: entry.isDir === true,
-                type: entry.type ?? '',
-                album: typeof entry.album === 'string' ? entry.album.trim() : undefined,
-                albumArtist: typeof entry.albumArtist === 'string' ? entry.albumArtist.trim() : undefined
-            }];
-        });
-    }
-
-    const sections = response.data?.bmx_sections ?? [];
-    const items = sections.length > 0
-        ? sections.flatMap((section) => section.items ?? [])
-        : response.items ?? [];
-
-    return items.flatMap((item) => {
-        const path = cleanNavigatePath(item._links?.bmx_navigate?.href ?? item._links?.navigate?.href ?? item.path ?? '');
-        const name = (item.name ?? item.title ?? '').trim();
-        if (!path || !name) {
-            return [];
-        }
-
-        return [{
-            path,
-            name,
-            subtitle: (item.subtitle ?? item.description ?? '').trim(),
-            image: item.imageUrl ?? item.image ?? '',
-            playable: false,
-            isDir: true
-        }];
-    });
-}
-
-function isPlayableTrack(item: LibraryItem) {
-    return !item.isDir && item.type === 'track' && item.playable;
-}
-
 function getAlbumSearch(items: LibraryItem[], folderName: string, artistFolder: string) {
     const tracks = items.filter(isPlayableTrack);
     const {album, albumArtist} = tracks[0] ?? {};
@@ -201,72 +74,54 @@ function getAlbumSearch(items: LibraryItem[], folderName: string, artistFolder: 
     return {album: folderAlbum, artist: folderArtist};
 }
 
-function getFolderContents(items: LibraryItem[]): FolderContents {
-    if (items.some(isPlayableTrack)) return 'tracks';
-    return items.length === 0 ? 'empty' : 'other';
-}
-
-function isFolderContents(value: unknown): value is FolderContents {
-    return value === 'tracks' || value === 'empty' || value === 'other';
-}
-
-async function restoreFolderContents(libraryUrl: string): Promise<Record<string, FolderClassification | undefined>> {
-    try {
-        const stored = await AsyncStorage.getItem(FOLDER_CONTENTS_KEY_PREFIX + libraryUrl);
-        const cached: unknown = stored ? JSON.parse(stored) : null;
-        if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
-            const classifications: Record<string, FolderClassification> = {};
-            for (const [path, entry] of Object.entries(cached as Record<string, unknown>)) {
-                if (isFolderContents(entry)) {
-                    classifications[libraryUrl + path] = {contents: entry, checkedAt: 0};
-                } else if (entry && typeof entry === 'object' && 'contents' in entry && isFolderContents(entry.contents)
-                    && 'checkedAt' in entry && typeof entry.checkedAt === 'number') {
-                    classifications[libraryUrl + path] = {contents: entry.contents, checkedAt: entry.checkedAt};
-                }
-            }
-            return classifications;
-        }
-    } catch {
-        // Browsing can continue without cached classifications.
+function favoriteBreadcrumbs(favorite: LibraryFavorite, savedLocation: SavedLibraryLocation | null, rootPath: string): LibraryBreadcrumb[] {
+    if (favorite.breadcrumbs) return favorite.breadcrumbs;
+    if (isLibraryBreadcrumbs(savedLocation?.breadcrumbs)) {
+        const savedLevels = savedLocation.breadcrumbs;
+        if (savedLocation.path === favorite.path) return savedLevels;
+        const level = savedLevels.findIndex(({path}) => path === favorite.path);
+        if (level >= 0) return savedLevels.slice(0, level);
     }
-    return {};
-}
 
-function getPlaybackTarget(path: string, name: string): PlaybackTarget | undefined {
-    if (!path.startsWith('/browse?')) return;
+    if (favorite.path === rootPath) return [];
+    const level = {path: rootPath, name: favorite.name, image: favorite.image || undefined};
+    if (rootPath && isLibraryBrowsePath(rootPath)) return [level];
 
-    const params = new URLSearchParams(path.slice('/browse?'.length));
-    const account = params.get('account');
-    const location = params.get('location');
-    const type = params.get('type');
-    if (account && location && type) return {account, location, type, name};
-}
-
-async function requestText(uri: string, options?: RequestInit) {
-    const response = await fetch(uri, options);
-    if (!response.ok) {
-        throw new Error('Request failed with status ' + response.status);
+    const account = favorite.path.startsWith('/browse?')
+        ? new URLSearchParams(favorite.path.slice('/browse?'.length)).get('account')
+        : null;
+    const serverPath = account ? '/browse?account=' + encodeURIComponent(account) : '';
+    if (serverPath && serverPath !== favorite.path) {
+        return [
+            {path: '', name: 'Media server'},
+            {...level, path: serverPath}
+        ];
     }
-    return response.text();
+    return [{...level, path: ''}];
 }
 
 export default function LibraryScreen() {
     const insets = useSafeAreaInsets();
     const router = useRouter();
-    const {ip_address, name, select_root, shared_cover} = useLocalSearchParams<{
+    const {ip_address, name, select_root, shared_cover, favorite} = useLocalSearchParams<{
         ip_address?: string | string[];
         name?: string | string[];
         select_root?: string | string[];
         shared_cover?: string | string[];
+        favorite?: string | string[];
     }>();
     const ipAddress = parameter(ip_address);
     const sharedCoverId = parameter(shared_cover);
     const selectingRoot = parameter(select_root) === 'true';
+    const favoritePath = selectingRoot ? '' : parameter(favorite);
     const deviceName = parameter(name) || ipAddress || 'Device';
     const [sourceBaseUri, setSourceBaseUri] = useState('');
     const deviceBaseUri = 'http://' + ipAddress + ':8090';
-    const libraryApiPath = '/api/control/devices/' + ipAddress + '/library';
+    const libraryApiPath = libraryEndpoint(ipAddress);
     const libraryUrl = sourceBaseUri + libraryApiPath;
+    const favorites = useLibraryFavorites(selectingRoot ? '' : sourceBaseUri);
+    const favoritePaths = new Set(favorites?.entries?.map((entry) => entry.path));
+    const favoriteChanges = useFavoriteChanges(selectingRoot ? '' : sourceBaseUri);
     const [listing, setListing] = useState<{url: string; items: LibraryItem[]; initialScrollOffset?: number}>({url: '', items: []});
     const scrollOffset = useRef(0);
     const {items} = listing;
@@ -336,9 +191,9 @@ export default function LibraryScreen() {
                 const nextSource = storedSource?.trim().replace(/\/+$/, '') ?? '';
                 setSourceBaseUri(nextSource);
 
-                let savedState: {path?: string; breadcrumbs?: LibraryBreadcrumb[]} | null = null;
+                let savedState: SavedLibraryLocation | null = null;
                 try {
-                    savedState = storedState ? JSON.parse(storedState) as {path?: string; breadcrumbs?: LibraryBreadcrumb[]} : null;
+                    savedState = storedState ? JSON.parse(storedState) as SavedLibraryLocation : null;
                 } catch {
                     savedState = null;
                 }
@@ -353,9 +208,30 @@ export default function LibraryScreen() {
                         configuredRootPath = storedRoot?.trim() ?? '';
                         setConfiguredRoot({path: '', name: 'Library'});
                     }
-                    const path = selectingRoot ? '' : savedState?.path ?? configuredRootPath;
+                    const shortcut = favoritePath && nextSource
+                        ? (await loadFavorites(nextSource)).find((entry) => entry.isDir && entry.path === favoritePath)
+                        : undefined;
+                    if (!mounted) return;
+                    if (favoritePath && !shortcut) {
+                        setError('This favorite folder is unavailable.');
+                        return;
+                    }
+                    const sharedTarget = shortcut && sharedCoverId ? await restoreAmazonCoverTarget() : undefined;
+                    if (!mounted) return;
+                    const sharedFolder = sharedTarget?.deviceId === ipAddress && sharedTarget.favoriteRoot === shortcut?.path
+                        ? sharedTarget
+                        : undefined;
+                    const path = selectingRoot ? '' : sharedFolder?.path ?? shortcut?.path ?? savedState?.path ?? configuredRootPath;
                     const savedBreadcrumbs = Array.isArray(savedState?.breadcrumbs) ? savedState.breadcrumbs : undefined;
-                    const nextBreadcrumbs = selectingRoot ? [] : savedBreadcrumbs ?? (path === configuredRootPath ? [] : undefined);
+                    let nextBreadcrumbs = selectingRoot ? [] : savedBreadcrumbs ?? (path === configuredRootPath ? [] : undefined);
+                    if (shortcut) {
+                        const originalLevels = favoriteBreadcrumbs(shortcut, savedState, configuredRootPath);
+                        nextBreadcrumbs = sharedFolder?.breadcrumbs ?? originalLevels;
+                        if (!sharedFolder?.breadcrumbs && path !== shortcut.path) {
+                            nextBreadcrumbs = [...originalLevels, {path: shortcut.path, name: sharedFolder?.folderName ?? 'Library'}];
+                        }
+                        if (nextBreadcrumbs.length === 0 && path === shortcut.path) setConfiguredRoot(shortcut);
+                    }
                     const url = nextSource + libraryApiPath;
                     const [cached, covers] = await Promise.all([
                         nextSource ? restoreFolderContents(url) : {},
@@ -370,7 +246,8 @@ export default function LibraryScreen() {
                 }
             } catch {
                 if (mounted && ipAddress) {
-                    await browse();
+                    if (favoritePath) setError('Unable to open the favorite folder.');
+                    else await browse();
                 }
             }
         }
@@ -380,12 +257,11 @@ export default function LibraryScreen() {
         return () => {
             mounted = false;
         };
-    }, [ipAddress, selectingRoot]);
+    }, [ipAddress, selectingRoot, favoritePath, favoritePath ? sharedCoverId : '']);
 
     function saveFolderContents(url: string, path: string, entries: LibraryItem[]) {
-        const classification = {contents: getFolderContents(entries), checkedAt: Date.now()};
+        const classification = cacheFolderContents(url, path, entries);
         setFolderContents((previous) => ({...previous, [url + path]: classification}));
-        void AsyncStorage.mergeItem(FOLDER_CONTENTS_KEY_PREFIX + url, JSON.stringify({[path]: classification})).catch(() => undefined);
     }
 
     async function saveFolderCover(path: string, entry: FolderCover, automatic: boolean) {
@@ -468,6 +344,10 @@ export default function LibraryScreen() {
         Keyboard.dismiss();
     }
 
+    function childBreadcrumbs(name: string, image?: string) {
+        return [...breadcrumbs, {path: browsePath, name, image: image || undefined, scrollOffset: scrollOffset.current}];
+    }
+
     async function browse(path = '', {
         name = 'Library',
         previousLevels,
@@ -478,10 +358,8 @@ export default function LibraryScreen() {
             return;
         }
 
-        const image = items.find((item) => item.path === path)?.image || undefined;
-        const nextBreadcrumbs = previousLevels ?? (path
-            ? [...breadcrumbs, {path: browsePath, name, image, scrollOffset: scrollOffset.current}]
-            : []);
+        const image = items.find((item) => item.path === path)?.image;
+        const nextBreadcrumbs = previousLevels ?? (path ? childBreadcrumbs(name, image) : []);
         setLoading(true);
         setError(null);
         try {
@@ -498,7 +376,7 @@ export default function LibraryScreen() {
             setListing({url: path ? url : '', items: nextItems, initialScrollOffset});
             setQuery('');
             setSubmittedQuery('');
-            if (ipAddress) {
+            if (!favoritePath) {
                 void AsyncStorage.setItem(LIBRARY_STATE_KEY_PREFIX + ipAddress, JSON.stringify({path, breadcrumbs: nextBreadcrumbs}));
             }
         } catch (requestError) {
@@ -524,12 +402,9 @@ export default function LibraryScreen() {
         setLoading(true);
         setError(null);
         try {
-            await requestText(sourceBaseUri + libraryApiPath + '/play', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(target)
-            });
-            router.back();
+            await playLibraryItem(libraryUrl, target);
+            if (favoritePath) router.dismissTo({pathname: '/device', params: {ip_address: ipAddress, name: deviceName}});
+            else router.back();
         } catch (requestError) {
             setError(requestError instanceof Error ? requestError.message : 'Unable to play library item.');
         } finally {
@@ -543,7 +418,11 @@ export default function LibraryScreen() {
 
     async function prepareAmazonSearch(album: string, artist: string) {
         if (Platform.OS === 'android' && coverSearch) {
-            await rememberAmazonCoverTarget({deviceId: ipAddress, deviceName, path: coverSearch.path, album, artist});
+            await rememberAmazonCoverTarget({
+                deviceId: ipAddress, deviceName, path: coverSearch.path, album, artist,
+                ...(favoritePath ? {favoriteRoot: favoritePath, folderName: currentFolderName,
+                    breadcrumbs: isLibraryBreadcrumbs(breadcrumbs) ? breadcrumbs : undefined} : {})
+            });
         }
     }
 
@@ -566,12 +445,23 @@ export default function LibraryScreen() {
         setCoverPreview(null);
     }
 
+    function favoriteButton(entry: LibraryFavorite) {
+        return (
+            <FavoriteStar name={entry.name} saved={favoritePaths.has(entry.path)}
+                          disabled={loading || favoriteChanges.saving || !favorites?.entries}
+                          onPress={() => {
+                              const levels = entry.isDir ? childBreadcrumbs(entry.name, entry.image) : undefined;
+                              favoriteChanges.toggle({...entry, breadcrumbs: isLibraryBreadcrumbs(levels) ? levels : undefined});
+                          }}/>
+        );
+    }
+
     return (
         <>
             <Stack.Screen options={{
                 title: deviceName + ' Library',
                 headerTitle: () => (
-                    <Pressable accessibilityLabel={'Back to ' + deviceName} accessibilityRole="button"
+                    <Pressable accessibilityLabel={'Back to ' + (favoritePath ? 'Favorites' : deviceName)} accessibilityRole="button"
                                onPress={() => router.back()} style={styles.headerTitle}>
                         <Text numberOfLines={1} style={styles.headerTitleText}>{deviceName + ' Library'}</Text>
                     </Pressable>
@@ -629,7 +519,7 @@ export default function LibraryScreen() {
                     {!loading && !error && matchingItems.length === 0 ? (
                         <Text style={styles.message}>{submittedQuery ? 'No matching entries.' : browsePath ? 'Empty folder' : 'No media servers found.'}</Text>
                     ) : null}
-                    {folderPlayback ? (
+                    {folderPlayback || (!selectingRoot && browsePath && folderImage) ? (
                         <View style={styles.folderActions}>
                             {folderImage ? (
                                 <Pressable accessibilityRole="button" accessibilityLabel="View folder cover art" disabled={loading}
@@ -638,11 +528,13 @@ export default function LibraryScreen() {
                                            source={{uri: folderImage}} style={styles.itemImage}/>
                                 </Pressable>
                             ) : null}
-                            <Pressable accessibilityLabel={'Play folder ' + folderPlayback.name} accessibilityRole="button"
-                                       disabled={loading} onPress={() => void playItem(folderPlayback)} style={styles.playFolderButton}>
-                                <Text style={styles.playFolderButtonText}>▶ Play folder</Text>
-                            </Pressable>
-                            {!providedFolderImage ? (
+                            {folderPlayback ? (
+                                <Pressable accessibilityLabel={'Play folder ' + folderPlayback.name} accessibilityRole="button"
+                                           disabled={loading} onPress={() => void playItem(folderPlayback)} style={styles.playFolderButton}>
+                                    <Text style={styles.playFolderButtonText}>▶ Play folder</Text>
+                                </Pressable>
+                            ) : null}
+                            {folderPlayback && !providedFolderImage ? (
                                 <Pressable accessibilityRole="button" disabled={loading} style={styles.playFolderButton}
                                            onPress={() => openCoverSearch(folderPlayback.name)}>
                                     <Text style={styles.playFolderButtonText}>{folderImage ? 'Change cover art' : 'Find cover art'}</Text>
@@ -712,10 +604,29 @@ export default function LibraryScreen() {
                                         <Text style={styles.playButtonText}>▶</Text>
                                     </Pressable>
                                 ) : null}
+                                {!selectingRoot && (item.isDir || (playback && isPlayableTrack(item))) && isLibraryBrowsePath(item.path)
+                                    ? favoriteButton({
+                                        path: item.path,
+                                        name: item.name,
+                                        image: item.image,
+                                        isDir: item.isDir,
+                                        parentFolderName: item.isDir && browsePath ? currentFolderName : undefined,
+                                        details: item.isDir ? item.subtitle
+                                            : [...new Set([item.artist || item.albumArtist, item.album, currentFolderName].filter(Boolean))].join(' · ')
+                                    })
+                                    : null}
                             </View>
                         );
                     })}
                 </ScrollView>
+                <FavoriteNotice message={favoriteChanges.added ? (
+                    <>
+                        {'Added to '}
+                        <Link href={('/favorites?ip_address=' + encodeURIComponent(ipAddress) + '&name=' + encodeURIComponent(deviceName)) as never}
+                              dismissTo style={styles.favoritesLink}>Favorites</Link>
+                    </>
+                ) : favoriteChanges.message ?? favorites?.error} bottomInset={insets.bottom}
+                                disabled={favoriteChanges.saving} onUndo={favoriteChanges.undo}/>
                 {loading ? (
                     <View pointerEvents="auto" style={styles.loadingOverlay}>
                         <ActivityIndicator color="#f87171" size="large"/>
@@ -788,6 +699,7 @@ const styles = StyleSheet.create({
     playFolderButtonText: {color: '#111111', fontSize: 15, fontWeight: '600'},
     playButton: {alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 999, height: 44, justifyContent: 'center', width: 44},
     playButtonText: {color: '#111111', fontSize: 20, fontWeight: '700', lineHeight: 24, marginLeft: 2, textAlign: 'center'},
+    favoritesLink: {color: '#f87171', textDecorationLine: 'underline'},
     message: {color: '#d1d5db', fontSize: 16},
     error: {color: '#f87171', fontSize: 16}
 });
