@@ -88,6 +88,18 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
         });
     });
 
+    it('decodes XML references once in track and artist text', async () => {
+        const nowPlaying = '<nowPlaying source="STORED_MUSIC"><track>Just Can&apos;t</track>'
+            + '<artist>Rock &#39;n&#x27; Roll &amp; &amp;lt;</artist></nowPlaying>';
+        const fetchDevice = jest.mocked(fetch).getMockImplementation()!;
+        jest.mocked(fetch).mockImplementation((uri, options) => String(uri).endsWith('/now_playing')
+            ? Promise.resolve(new Response(nowPlaying))
+            : fetchDevice(uri, options));
+        const screen = await renderDevice();
+        expect(await screen.findByText("Track: Just Can't")).toBeTruthy();
+        expect(screen.getByText("Artist: Rock 'n' Roll & &lt;")).toBeTruthy();
+    });
+
     it('fills the usable page with six presets and adjusts when the available height shrinks', async () => {
         const nowPlaying = '<nowPlaying source="STORED_MUSIC"><playStatus>PLAY_STATE</playStatus>'
             + '<track>A track with a long title that should fit on a single line</track>'

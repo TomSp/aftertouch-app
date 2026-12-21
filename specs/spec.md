@@ -138,7 +138,7 @@ The service supplies the entry names. The server-root fixture lists `Browse Fold
 ### Now Playing Status API
 
 - Read the current device status with `GET http://<ip_address>:8090/now_playing`.
-- Parse the XML response for the source, playback state, track, and artist. Source matching for the status-row rules is case-insensitive.
+- Parse the XML response for the source, playback state, track, and artist. Decode XML entities and numeric character references once in track and artist values before display. Source matching for the status-row rules is case-insensitive.
 
 ### Presets API
 

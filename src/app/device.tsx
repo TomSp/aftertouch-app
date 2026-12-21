@@ -47,6 +47,19 @@ function parameter(value: string | string[] | undefined) {
     return Array.isArray(value) ? value[0] ?? '' : value ?? '';
 }
 
+const xmlEntities: Record<string, string> = {apos: "'", quot: '"', amp: '&', lt: '<', gt: '>'};
+
+function decodeXmlText(value: string) {
+    return value.replace(/&(apos|quot|amp|lt|gt|#\d+|#x[0-9a-fA-F]+);/g, (entity, name: string) => {
+        if (!name.startsWith('#')) {
+            return xmlEntities[name];
+        }
+        const code = name.startsWith('#x') ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+        return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+            ? String.fromCodePoint(code) : entity;
+    });
+}
+
 function xmlTag(xml: string, tag: string) {
     const match = xml.match(new RegExp('<' + tag + '[^>]*>([^<]*)</' + tag + '>'));
     return match?.[1]?.trim() ?? '';
@@ -146,8 +159,8 @@ export default function DeviceScreen() {
             const nextStatus = {
                 source: xmlAttribute(nowPlayingXml, 'nowPlaying', 'source') || 'Unknown',
                 playStatus: xmlTag(nowPlayingXml, 'playStatus') || '',
-                track: xmlTag(nowPlayingXml, 'track') || xmlTag(nowPlayingXml, 'trackTitle') || 'Not playing',
-                artist: xmlTag(nowPlayingXml, 'artist') || xmlTag(nowPlayingXml, 'artistName') || ''
+                track: decodeXmlText(xmlTag(nowPlayingXml, 'track') || xmlTag(nowPlayingXml, 'trackTitle') || 'Not playing'),
+                artist: decodeXmlText(xmlTag(nowPlayingXml, 'artist') || xmlTag(nowPlayingXml, 'artistName') || '')
             };
             setStatus(nextStatus);
             const nextVolume = {
