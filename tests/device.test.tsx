@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
-import {fireEvent, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, waitFor} from '@testing-library/react-native';
 import {Platform} from 'react-native';
+import {libraryEndpoint, playLibraryItem} from '@/src/library/libraryApi';
 import DeviceScreen from '../src/app/device';
 import {deviceViewports, renderOnDevice} from './deviceViewports';
 
@@ -13,7 +14,7 @@ declare function measureDeviceLayout(tree: unknown, width: number): Promise<{
 }>;
 
 const nowPlayingXml = fs.readFileSync('test-data/now-playing.xml', 'utf8');
-const changedNowPlayingXml = '<nowPlaying deviceID="04A316EEB0B6" source="PLAYING"><playStatus>PLAY_STATE</playStatus><track>Changed track</track><artist>Changed artist</artist></nowPlaying>';
+const changedNowPlayingXml = fs.readFileSync('test-data/now-playing-changed.xml', 'utf8');
 const volumeXml = fs.readFileSync('test-data/volume.xml', 'utf8');
 const presetsXml = fs.readFileSync('test-data/presets.xml', 'utf8');
 const keyResponseXml = fs.readFileSync('test-data/key-response.xml', 'utf8');
@@ -86,6 +87,43 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
             }
             return Promise.reject(new Error('Unexpected request: ' + uri));
         });
+    });
+
+    it('toggles speaker repeat for the last successfully played library selection', async () => {
+        const screen = await renderDevice();
+        await screen.findByText('Source: STANDBY');
+        const url = 'http://library' + libraryEndpoint('192.168.1.187');
+        const fetchDevice = jest.mocked(fetch).getMockImplementation()!;
+        let mode = 'REPEAT_OFF';
+        jest.mocked(fetch).mockImplementation((uri, options) => {
+            if (uri === url + '/play') return Promise.resolve(new Response('OK'));
+            if (String(uri).endsWith('/now_playing')) {
+                return Promise.resolve(new Response('<nowPlaying source="STORED_MUSIC"><repeatSetting>'
+                    + mode + '</repeatSetting></nowPlaying>'));
+            }
+            if (String(uri).endsWith('/key') && String(options?.body).includes('release')) {
+                mode = String(options?.body).match(/>(REPEAT_\w+)</)?.[1] ?? '';
+            }
+            return fetchDevice(uri, options);
+        });
+
+        for (const [type, scope, key] of [['track', 'track', 'REPEAT_ONE'], ['dir', 'folder', 'REPEAT_ALL']]) {
+            await act(async () => {
+                await playLibraryItem('http://library', '192.168.1.187', {type, name: 'Music', account: 'server', location: '1'});
+            });
+            expect(mode).toBe('REPEAT_OFF');
+            const button = await screen.findByLabelText('Repeat ' + scope);
+            await fireEvent.press(button);
+            await waitFor(() => expect(button).toBeChecked());
+            expect(mode).toBe(key);
+            expect(fetch).toHaveBeenCalledWith('http://192.168.1.187:8090/key', expect.objectContaining({
+                body: '<key state="press" sender="Gabbo">' + key + '</key>'
+            }));
+            if (type === 'track') continue; // Leave repeat on when selecting the folder.
+            await fireEvent.press(button);
+            await waitFor(() => expect(button).not.toBeChecked());
+            expect(mode).toBe('REPEAT_OFF');
+        }
     });
 
     it('decodes XML references once in track and artist text', async () => {
@@ -189,13 +227,22 @@ describe.each(deviceViewports)('DeviceScreen API interactions on $name', ({metri
         }, {timeout: 4000});
     });
 
-    it('switches to Bluetooth through the select API', async () => {
+    it('turns off folder repeat before switching to Bluetooth through the select API', async () => {
+        jest.mocked(fetch).mockResolvedValueOnce(new Response(
+            '<nowPlaying source="STORED_MUSIC"><repeatSetting>REPEAT_ALL</repeatSetting></nowPlaying>'
+        ));
         const screen = await renderDevice();
         await screen.findByText('25');
 
         await fireEvent.press(screen.getByLabelText('Bluetooth'));
 
         await waitFor(() => {
+            const commands = jest.mocked(fetch).mock.calls.filter(([, options]) => options?.method === 'POST');
+            expect(commands.map(([, options]) => options?.body)).toEqual([
+                '<key state="press" sender="Gabbo">REPEAT_OFF</key>',
+                '<key state="release" sender="Gabbo">REPEAT_OFF</key>',
+                '<ContentItem source="BLUETOOTH"></ContentItem>'
+            ]);
             const selectRequests = (global.fetch as jest.Mock).mock.calls.filter(([uri]) => uri.endsWith('/select'));
             expect(selectRequests).toHaveLength(1);
             expect(selectRequests[0][1]).toMatchObject({method: 'POST', headers: {'Content-Type': 'application/xml'}, body: '<ContentItem source="BLUETOOTH"></ContentItem>'});

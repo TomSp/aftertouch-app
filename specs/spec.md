@@ -15,15 +15,17 @@ Expo-based Android app for discovering and controlling Aftertouch devices.
 
 ## App Structure
 
-- `src/app/index.tsx`: home screen with centered red `Aftertouch App` title and a top-right gear icon for settings
-- `src/app/settings.tsx` provides source, Library root, and haptic-feedback settings and is reachable from the gear icon and header navigation.
-- `src/app/details.tsx`: sample secondary screen
-- `src/app/device.tsx`: device status and control screen
-- `src/app/tunein.tsx`: TuneIn radio search and station-selection screen
-- `src/app/library.tsx` provides media-server discovery, Library browsing and playback, and Library root selection.
-- `src/app/favorites.tsx` opens, plays, and manages saved Library folders and songs.
+Use a feature-based source structure. Reserve `src/app/` for Expo Router route entries, layouts, and routing hooks. Each screen route must only re-export the default screen component from its feature folder. Keep device controls in `src/device/`, Library modules in `src/library/`, and reusable feature components in `src/<feature>/components/`. Shared native integrations belong in `src/native/`. Keep source files out of the `src/` root.
+
+- `src/home/HomeScreen.tsx` (`src/app/index.tsx`): home screen with centered red `Aftertouch App` title and a top-right gear icon for settings
+- `src/settings/SettingsScreen.tsx` (`src/app/settings.tsx`) provides source, Library root, and haptic-feedback settings and is reachable from the gear icon and header navigation.
+- `src/details/DetailsScreen.tsx` (`src/app/details.tsx`): sample secondary screen
+- `src/device/DeviceScreen.tsx` (`src/app/device.tsx`): device status and control screen
+- `src/tunein/TuneInScreen.tsx` (`src/app/tunein.tsx`): TuneIn radio search and station-selection screen
+- `src/library/LibraryScreen.tsx` (`src/app/library.tsx`) provides media-server discovery, Library browsing and playback, and Library root selection.
+- `src/favorites/FavoritesScreen.tsx` (`src/app/favorites.tsx`) opens, plays, and manages saved Library folders and songs.
 - `src/app/_layout.tsx`: shared navigation, status bar setup, safe-area provider, and header styling
-- `src/app/+not-found.tsx`: fallback route with home navigation
+- `src/navigation/NotFoundScreen.tsx` (`src/app/+not-found.tsx`): fallback route with home navigation
 
 ## Navigation
 
@@ -66,6 +68,8 @@ The settings screen also provides a `Haptic feedback` on/off switch. Its state i
 - The Device page uses the available height on both portrait test profiles. Square preset tiles grow to fit the window width and available height, then the page distributes leftover height between sections. Larger text and very small windows can scroll when the controls reach their minimum size.
 - It reads status from the device at `http://<ip_address>:8090/now_playing`, volume from `http://<ip_address>:8090/volume`, and presets from `http://<ip_address>:8090/presets`.
 - It displays the source, track/station, artist, volume, mute state, and configured presets when returned by the device. The status box always reserves a second and third text row. For `stored_music`, the second row is `Track` and the third is `Artist`; both are single-line fields. If the artist is empty and the title contains a hyphen, the text before the first hyphen is displayed as the artist and the text after it as the track. For `intune` (or the API spelling `tunein`), the second row is labeled `Station` and the third row is empty. For `STANDBY`, both rows are empty.
+- After a track or folder starts from Library or Favorites, the Device status card shows an infinity switch for stored music. Turn it on to repeat the selected track (`REPEAT_ONE`) or the entire folder queue (`REPEAT_ALL`) continuously on the speaker. Tap again to send `REPEAT_OFF`. The switch reflects `repeatSetting` from `/now_playing`. The selection is remembered while the device screen stays mounted and the source remains stored music.
+- Selecting a Library or Favorites track or folder, TuneIn station, preset, Bluetooth, previous or next track, or power turns active repeat off first. Browsing, pause/resume, and automatic track changes within a folder leave repeat unchanged.
 - It supports manual refresh, automatic refresh every 15 seconds, previous track, play/pause, next track, power, volume increase, volume decrease, and preset selection actions. After a transport, power, previous/next-track, or preset key is pressed, it reloads status once per second for up to 10 seconds and stops as soon as the now-playing source, play status, track, or artist changes. Previous track, play/pause, and next track are arranged in that order.
 - Key actions use POST `/key` with XML press and release requests. The play/pause control displays a pause symbol when `playStatus` is `PLAY_STATE` and a play symbol when `playStatus` is `PAUSE_STATE`, regardless of source. It is disabled when the source is `STANDBY` and enabled otherwise, except while another device action is busy. Previous track and next track use the same disabled and gray visual state as play/pause and send `PREV_TRACK` and `NEXT_TRACK` key commands.
 - Volume actions use POST `/volume` with an XML body in the form `<volume>50</volume>`, with a value from 0 through 100; the volume control is one pill-shaped element containing a 0–100 slider, with a minus button on the left and a plus button on the right; both buttons change volume in steps of 1.

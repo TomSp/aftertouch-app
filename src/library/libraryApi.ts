@@ -1,3 +1,5 @@
+import {resetRepeat} from '../device/deviceKeys';
+
 export type LibraryItem = {
     path: string;
     name: string;
@@ -155,10 +157,24 @@ export function libraryEndpoint(deviceIp: string) {
     return '/api/control/devices/' + encodeURIComponent(deviceIp) + '/library';
 }
 
-export function playLibraryItem(libraryUrl: string, target: PlaybackTarget) {
-    return requestText(libraryUrl + '/play', {
+type PlaybackListener = (ip: string, target: PlaybackTarget) => void;
+const playbackListeners = new Set<PlaybackListener>();
+
+export function subscribeToLibraryPlayback(deviceIp: string, onPlay: (target: PlaybackTarget) => void) {
+    const listener: PlaybackListener = (ip, target) => {
+        if (ip === deviceIp) onPlay(target);
+    };
+    playbackListeners.add(listener);
+    return () => { playbackListeners.delete(listener); };
+}
+
+export async function playLibraryItem(source: string, ip: string, target: PlaybackTarget) {
+    const libraryUrl = source + libraryEndpoint(ip);
+    await resetRepeat(ip);
+    await requestText(libraryUrl + '/play', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(target)
     });
+    playbackListeners.forEach((listener) => listener(ip, target));
 }
