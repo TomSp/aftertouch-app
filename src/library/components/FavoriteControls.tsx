@@ -1,6 +1,6 @@
 import {useEffect, useState, type ReactNode} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';
-import {updateFavorites, type LibraryFavorite} from './libraryFavorites';
+import {updateFavorites, type LibraryFavorite} from '../libraryFavorites';
 
 export function useFavoriteChanges(source: string) {
     const [lastChange, setLastChange] = useState<{source: string; entry: LibraryFavorite; previousIndex: number}>();

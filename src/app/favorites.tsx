@@ -3,11 +3,11 @@ import {Stack, useFocusEffect, useLocalSearchParams, useRouter} from 'expo-route
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ActivityIndicator, Image, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type LayoutRectangle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {FavoriteNotice, FavoriteStar, useFavoriteChanges} from '../FavoriteControls';
-import {getPlaybackTarget, isMissingLibraryItem, libraryEndpoint, parseLibraryItems, playLibraryItem, requestText} from '../libraryApi';
-import {folderCoverUri, restoreFolderCovers, type FolderCover} from '../libraryCovers';
-import {updateFavorites, useLibraryFavorites, type LibraryFavorite} from '../libraryFavorites';
-import {cacheFolderContents, restoreFolderContents} from '../libraryFolderContents';
+import {FavoriteNotice, FavoriteStar, useFavoriteChanges} from '../library/components/FavoriteControls';
+import {getPlaybackTarget, isMissingLibraryItem, libraryEndpoint, parseLibraryItems, playLibraryItem, requestText} from '../library/libraryApi';
+import {folderCoverUri, restoreFolderCovers, type FolderCover} from '../library/libraryCovers';
+import {updateFavorites, useLibraryFavorites, type LibraryFavorite} from '../library/libraryFavorites';
+import {cacheFolderContents, restoreFolderContents} from '../library/libraryFolderContents';
 
 type Availability = 'playable' | 'browsable' | 'unavailable';
 type Drag = {path: string; distance: number};

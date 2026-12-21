@@ -1,8 +1,8 @@
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {ActivityIndicator, Image, Keyboard, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {amazonCoverUrl, cleanCoverSearchText, searchAmazonCover, searchCoverReleases, type CoverRelease} from './coverArt';
-import {chooseLocalFolderCover, discardLocalFolderCover, folderCoverUri} from './libraryCovers';
+import {amazonCoverUrl, cleanCoverSearchText, searchAmazonCover, searchCoverReleases, type CoverRelease} from '../coverArt';
+import {chooseLocalFolderCover, discardLocalFolderCover, folderCoverUri} from '../libraryCovers';
 
 type Props = {
     initialAlbum: string;

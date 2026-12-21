@@ -3,7 +3,7 @@ import {Stack, useLocalSearchParams, useRouter} from 'expo-router';
 import {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Image, Keyboard, Pressable, ScrollView, type ScrollViewInstance, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {clearLibraryState} from '../libraryState';
+import {clearLibraryState} from '../library/libraryState';
 
 type Station = {
     id: string;

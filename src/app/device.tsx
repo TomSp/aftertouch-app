@@ -7,7 +7,7 @@ import {useEffect, useRef, useState} from 'react';
 import {Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {vibrateBypass} from '../native/forcedVibration';
-import {clearLibraryState} from '../libraryState';
+import {clearLibraryState} from '../library/libraryState';
 
 type DeviceStatus = {
     source: string;

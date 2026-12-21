@@ -1,7 +1,7 @@
 import {clearSharedPayloads, getSharedPayloads} from 'expo-sharing';
 import {Alert, Platform} from 'react-native';
-import {deliverAmazonCoverShare, rememberAmazonCoverTarget, restoreAmazonCoverTarget} from '../amazonCoverShare';
-import {extractAmazonProductLink} from '../coverArt';
+import {deliverAmazonCoverShare, rememberAmazonCoverTarget, restoreAmazonCoverTarget} from '../library/amazonCoverShare';
+import {extractAmazonProductLink} from '../library/coverArt';
 
 let nextShareRouteId = 0;
 
